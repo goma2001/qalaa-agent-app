@@ -1,0 +1,225 @@
+# Qalaa Net — Agent App API Contract (v1)
+
+Owner of this file: agent-app build (single writer). Backend is FROZEN for v1 —
+the app is a client of the existing server only; nothing in `server.js` is changed.
+
+Base URL: `https://qalaa.ap-vpn.com` · WebSocket: `wss://qalaa.ap-vpn.com/ws`
+Local test base: `http://localhost:3100` / `ws://localhost:3100/ws`
+
+Auth: `Authorization: Bearer <token>` on every protected call.
+Error shape (all errors): `{ "error": "<arabic message>" }`
+with HTTP 401 (not logged in / bad token), 403 (wrong department / not your call /
+owner-only), 404 (not found), 409 (wrong call state / already busy).
+
+## REST endpoints used by the app
+
+### POST /api/auth/login
+Request JSON: `{ "username": "<string>", "password": "<string>" }`
+Response 200: `{ "token": "<opaque session token>", "user": { "id": 1, "username": "...", "name": "...", "role": "agent"|"owner" } }`
+Errors: 401 wrong username/password, 403 account suspended.
+Notes: sessions are stored in the DB (`sessions` table), no expiry in v1.
+The token is the ONLY credential the app stores (flutter_secure_storage).
+
+### POST /api/auth/logout
+Auth required. Response: `{ "ok": true }`. Deletes the server-side session.
+
+### GET /api/agents/me
+Auth required. Response: `{ "user": <publicUser> }`.
+`publicUser`:
+```json
+{
+  "id": 3, "name": "…", "username": "…", "role": "agent",
+  "active": true,
+  "department": "tech" | "billing" | "both",
+  "available_departments": "",           // LEGACY — server no longer reads it. Ignore.
+  "status": "available" | "busy" | "break",
+  "break_until": 0,                       // epoch ms; >now means auto-break still running
+  "telegram_chat_id": ""
+}
+```
+`department` is the OWNER-ASSIGNED department set (v12 rule). It is a single
+value: one department, or `"both"`.
+
+### PATCH /api/agents/me/status
+Auth required. Request JSON: `{ "status": "available" | "busy" | "break" }`
+Response 200: `{ "user": <publicUser> }`. Error 400 for any other value.
+Effect: only `available` agents receive new calls. Setting `available` also
+clears a pending auto-break (`break_until=0`). Setting it to `available`
+triggers the server to assign waiting calls (`tryAssignNext`).
+
+### PATCH /api/agents/me/departments — NEVER CALL (always 403)
+The server answers every call with
+`403 { "error": "الأقسام يحددها المالك فقط — لا يمكنك تغييرها" }`.
+Departments are owner-assigned only (v12). The app MUST NOT offer to change
+them and MUST NOT call this endpoint.
+
+### GET /api/availability?department=tech|billing
+Public. Response: `{ "department": "tech", "available": true, "agentsOnline": 1 }`.
+(Used by the app only as a self-check that the agent counts as online.)
+
+### GET /api/departments/status
+Public. Response: `{ "tech": true, "billing": false }`.
+(Used by the app only as a self-check.)
+
+### GET /api/calls/history?limit=100
+Auth required. `limit` 1..200 (default 100). Response: `{ "calls": [<callDTO>, …] }`,
+newest first. The list is NOT paginated (single array, capped by `limit`).
+
+### POST /api/calls/:id/accept
+Auth required. No body. Response 200: `{ "call": <callDTO> }`.
+Rules (server-enforced):
+- `ringing` + `call.agent_id == me` → becomes `active`. Any other agent: 403
+  ("المكالمة معروضة على موظف آخر").
+- `waiting` (not yet assigned) → any agent serving the department may accept,
+  unless already busy: 409 ("لديك مكالمة نشطة بالفعل").
+- Wrong department (non-owner): 403 ("هذه المكالمة من قسم آخر").
+- Any other state: 409.
+App rule: accept ONLY from the incoming-call screen (call is `ringing` for me).
+
+### POST /api/calls/:id/reject
+Auth required. No body. Response 200: `{ "call": <callDTO>, "fallback": true? }`.
+Rules: only `waiting`/`ringing`; wrong department: 403; ringing for another
+agent: 403. A rejected call becomes `rejected` (creates a ticket + Telegram
+missed alert; repeated rejects of one number can auto-block it). Exception:
+rejecting a call that was ringing as the *preferred* agent returns it to the
+queue instead (`fallback: true`).
+
+### POST /api/calls/:id/end
+Auth NOT required by the route (owner/agent/client may end), but the app always
+sends the Bearer token. Optional JSON body: `{ "disposition": "resolved" |
+"followup" | "field_visit" | "other" | "", "disposition_note": "<≤300 chars>" }`.
+Response 200: `{ "call": <callDTO> }`. Active calls end as `ended`;
+waiting/ringing end as `cancelled`. 409 if already finished, 403 if it is
+another agent's call. v1 sends NO body (no disposition prompt).
+
+## callDTO (the call object — same shape everywhere)
+```json
+{
+  "id": 12, "client_name": "…", "client_phone": "+9665…",
+  "department": "tech", "department_name": "دعم فني",
+  "status": "waiting" | "ringing" | "active" | "ended" | "missed" | "rejected" | "cancelled",
+  "queue_position": 0, "agent_id": 3, "agent_name": "…", "agent_username": "…",
+  "created_at": "2026-11-27T…", "answered_at": null, "started_at": null,
+  "ended_at": null, "duration_sec": 0, "inquiry": "…",
+  "rating": { "stars": 5, "comment": "…" } | null,
+  "analysis": { "summary": "…", "sentiment": "satisfied" | "neutral" | "angry", "model": "…", "created_at": "…" } | null,
+  "customer": { "id": 1, "name": "…", "phone": "…", "username": "…", "package": "…", "balance": 0, "ip": "…", "broadcast_device": "…", "vip": false } | null,
+  "vip": false, "transfer_from_name": null,
+  "transcript": { "id": 1, "text": "…", "model": "…", "created_at": "…" } | null,
+  "consults": [], "feedback": { "up": 0, "down": 0, "latest": null },
+  "longCall": false, "has_photo": false, "has_voice_inquiry": false, "has_transfer_voice": false
+}
+```
+Fields the app USES: id, client_name, client_phone, department,
+department_name, status, agent_id, agent_name, created_at, duration_sec,
+inquiry, vip, customer (name/balance/vip only), rating (history list).
+Fields the app IGNORES (present but unused in v1): transcript, analysis,
+consults, feedback, has_photo, has_voice_inquiry, has_transfer_voice,
+transfer_from_name, queue_position, longCall.
+
+## WebSocket — wss://qalaa.ap-vpn.com/ws
+
+### Register (first message after open)
+App → server: `{ "type": "register", "role": "agent", "token": "<token>" }`
+Server → app: `{ "type": "registered", "role": "agent", "user": {id,username,name,role},
+"waiting": [<callDTO>], "ringing": [<callDTO>], "active": [<callDTO>], "missed": [<callDTO>] }`
+The four lists are the agent's queue snapshot, already filtered to the
+departments this agent serves (plus calls assigned to this agent).
+Bad token: server replies `{ "type": "error", "error": "توكن غير صالح" }` and
+does NOT register the socket (no calls will ever arrive).
+
+### Server → app messages the app handles
+| type | payload | app action |
+|---|---|---|
+| `call:ringing` | `{ "call": <callDTO> }` | **THE ring signal.** Sent directly to the ONE chosen agent only. Ring iff `call.agent_id == myId`. Show incoming-call screen with client name + phone. |
+| `call:new` | `{ "call": <callDTO> }` | A call entered the queue / was re-queued. Refresh queue. ALSO a fallback ring: if `call.status == "ringing"` AND `call.agent_id == myId`, ring (same as `call:ringing`). Never ring on `call:new` otherwise — it also fires for waiting calls and for calls ringing at OTHER agents. |
+| `call:accepted` | `{ "call": <callDTO> }` | Stop ringing for that call id. Refresh queue/history. |
+| `call:ended` / `call:missed` / `call:rejected` | `{ "call": <callDTO> }` | Stop ringing for that call id. If it is the active call, end the call screen. Refresh history. |
+| `call:transferred` | `{ "call": <callDTO> }` | Refresh queue (a transferred call re-rings its target via `call:ringing`). |
+| `queue:update` | `{ "waiting": […], "ringing": […], "active": […], "missed": […] }` | Replace the Home queue lists. Already department-filtered for this agent. |
+| `signal` | `{ "callId": N, "from": "client", "data": { "offer": {…} } | { "answer": {…} } | { "candidate": {…} } }` | WebRTC signaling from the client. See below. |
+| `call:rated` | `{ "call": <callDTO> }` | Refresh history (rating arrived). |
+| `call:long` | `{ "call": <callDTO> }` | Long-call badge on the active call (≥ owner-set minutes, default 15). v1: show a small "مكالمة طويلة" badge. |
+| `error` | `{ "error": "…" }` | Show/log; if after register, treat as auth failure → back to login. |
+| `pong` | — | Reply to the app's `ping`. |
+
+### App → server messages the app sends
+| message | when |
+|---|---|
+| `{ "type": "register", "role": "agent", "token": … }` | on every (re)connect |
+| `{ "type": "ping" }` | every 25 s keepalive (server answers `pong`) |
+| `{ "type": "signal", "callId": N, "to": "client", "data": { "answer": {…} } }` | WebRTC answer (see below) |
+| `{ "type": "signal", "callId": N, "to": "client", "data": { "candidate": {…} } }` | each local ICE candidate |
+
+### WebRTC audio (same protocol as the web admin, `admin.js`)
+- ICE servers: `[{ "urls": "stun:stun.l.google.com:19302" }, { "urls": "stun:stun1.l.google.com:19302" }]` — STUN only, NO TURN.
+- The CLIENT creates the offer. The AGENT is the answerer: on accept, the app
+  gets mic permission, creates `RTCPeerConnection`, adds the mic track, and
+  waits for `{type:"signal", data:{offer}}` → `setRemoteDescription(offer)` →
+  `createAnswer()` → `setLocalDescription(answer)` → send the answer over WS.
+- ICE candidates flow both ways through the same `signal` message.
+- Remote audio plays through the phone earpiece/speaker (voice-call audio).
+- On accept the app MUST acquire the mic BEFORE POST /accept (web admin order:
+  getUserMedia → POST accept → create peer). If mic is denied, do not accept.
+- Call flow note: the client sends its offer only after it receives
+  `call:accepted`, so the answer is created after the POST returns.
+
+## Ringing semantics — READ THIS (resolved from server.js, not guessed)
+
+How the server picks who rings (`tryAssignNext` + `setRinging`, server.js):
+1. A call is offered to the FIRST free agent serving its department, in user-id
+   order: WS connected (`agentSockets`) + not busy (`agentBusy`) + status
+   `available` + inside shift (if the owner defined shifts; no shifts = always
+   in shift) + serves the department.
+2. That agent — and only that agent — receives `{type:"call:ringing"}`.
+   Every agent serving the department also gets a `call:new` broadcast.
+3. Ring timeout is 45 s (`RING_TIMEOUT_MS`). If nobody accepts, the call goes
+   back to `waiting` and is offered again to the next free agent — ringing
+   repeats indefinitely until the client ends it, closes the page, or an agent
+   rejects. So the app MUST stop its ring UI when the call stops being
+   `ringing` for me (any of `call:accepted` / `call:ended` / `call:rejected` /
+   `call:new` with another `agent_id` / `queue:update` without it).
+4. If the agent's WS disconnects while ringing, the server returns the call to
+   the queue. If it disconnects mid-call (`active`), the server ENDS the call.
+   → the WebSocket must stay alive for the whole shift: Android foreground
+   service + auto-reconnect (3 s delay, like the web admin).
+
+### "Active department" picker — what it can and cannot do
+- The server has NO per-session department filter. Routing uses ONLY
+  `users.department` (owner-assigned: `tech`, `billing`, or `both`).
+- If the agent's assigned department is a single one (`tech` or `billing`),
+  the server only ever rings them for that department. The picker shows that
+  one department (no choice to make).
+- If the assigned department is `both`, the server rings the agent for BOTH
+  departments. The in-app picker CANNOT stop the other department from
+  ringing — there is no endpoint for it (see the 403 above). In the app the
+  picker therefore only chooses which department's WAITING QUEUE is shown on
+  Home. A call from the other department that the server directs to this agent
+  MUST still ring, and the incoming screen shows its department clearly.
+- The app must never "silently ignore" a directed ring: ignoring it lets the
+  45 s timer expire, delays the customer, and (on reject) creates a ticket.
+
+## Out of scope for v1 (documented, not built)
+- FCM push / ringing when the app is fully killed: NO Firebase project, NO
+  FCM credentials in v1. The app rings while running or backgrounded (foreground
+  service keeps the WS alive). Killed-app ringing needs a Firebase project +
+  a server-side FCM sender (phase 2).
+- Video diagnosis (client camera → agent): web-only in v1, not implemented.
+- Consults / three-way calls, tickets, voicemails, callbacks, appointments,
+  chat with the client, transfer, quality review, performance stats: NOT in v1.
+- Changing departments, creating agents, owner screens: NOT in v1 (owner-only,
+  stays in the web admin).
+
+## Contract check (against the live server code, 2026-11-27)
+- Mismatches found before building: 1 — the task assumed an agent-side
+  "active department" could filter ringing; the code proves routing uses only
+  `users.department`. Resolved by documenting the picker as display-only for
+  `both` agents (see above) instead of building a fake filter.
+- Mismatches found during testing: 1 — ending a call starts the server's
+  post-call auto-break (`postCallBreakMinutes`, default 2): the agent's
+  status becomes `break` with `break_until` set, so no new calls arrive
+  until it expires OR the agent PATCHes `available` (which clears it).
+  The app now refreshes `/api/agents/me` after every call end so the UI
+  shows the break, and the agent can return early by tapping «متاح».
+  (Found by the contract test: the second call creation returned 403
+  `noAgent` while the agent was still in auto-break.)
