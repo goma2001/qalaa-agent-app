@@ -1,0 +1,76 @@
+# Build the Qalaa Net agent APK (release, UNSIGNED)
+#
+# Why CI: the sandbox VM cannot run Gradle builds at all — the Gradle
+# daemon/client TCP handshake never completes there (see BUILD_BLOCKED.md).
+# GitHub Actions is the project's normal build route (same as LAMMA/Salaty).
+#
+# Repo layout assumed: this file lives at .github/workflows/build-apk.yml
+# in a repo whose ROOT is the agent-app directory (pubspec.yaml at root).
+# If the repo root is qalaa-call/ instead, adjust the paths accordingly.
+#
+# NO SECRETS ARE NEEDED: this workflow builds an UNSIGNED release APK.
+# The APK is signed locally afterwards with the v1 release keystore
+# (~/workspace/keystores/qalaa-agent-release.jks) using apksigner — that
+# local-signing step is separate from CI and happens on the agent's
+# machine, never here. The v1 key must be used for that signing, or later
+# versions will not install over v1.
+
+name: Build agent APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter 3.35.7
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+          channel: stable
+
+      - name: Restore binary files (committed as base64 text)
+        # The 7 binary files (gradle-wrapper.jar, 5 launcher icons,
+        # assets/ringtone.wav) are stored as *.b64 text because the upload
+        # channel is text-only; decode them before the build. Also make
+        # gradlew executable: snapshot pushes do not preserve file modes.
+        run: |
+          bash tool/restore_binaries.sh
+          chmod +x android/gradlew
+
+      - name: Analyze and test
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Build unsigned release APK
+        # No key.properties exists on the runner, so the release build type
+        # has signingConfig null (see android/app/build.gradle.kts) and the
+        # APK comes out UNSIGNED — it is signed locally afterwards.
+        run: flutter build apk --release
+
+      - name: Confirm APK is unsigned (expected — signed locally later)
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          if "$APKSIGNER" verify build/app/outputs/flutter-apk/app-release.apk 2>/dev/null; then
+            echo "ERROR: APK is signed — this workflow must produce an UNSIGNED APK" && exit 1
+          fi
+          echo "OK: APK is unsigned, ready for local signing with the v1 keystore"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: qalaa-agent-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
