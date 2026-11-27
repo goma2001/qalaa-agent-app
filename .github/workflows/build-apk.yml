@@ -53,7 +53,9 @@ jobs:
         run: |
           flutter pub get
           flutter analyze
-          flutter test
+          # Contract test needs a live local server + seeded agent, so it runs
+          # locally only (see test/contract_test.dart header); CI runs the unit tests.
+          flutter test test/models_test.dart
 
       - name: Build unsigned release APK
         # No key.properties exists on the runner, so the release build type
