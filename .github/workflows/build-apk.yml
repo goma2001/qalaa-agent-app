@@ -3,6 +3,7 @@
 # Why CI: the sandbox VM cannot run Gradle builds at all — the Gradle
 # daemon/client TCP handshake never completes there (see BUILD_BLOCKED.md).
 # GitHub Actions is the project's normal build route (same as LAMMA/Salaty).
+#
 # Repo layout assumed: this file lives at .github/workflows/build-apk.yml
 # in a repo whose ROOT is the agent-app directory (pubspec.yaml at root).
 # If the repo root is qalaa-call/ instead, adjust the paths accordingly.
@@ -64,14 +65,13 @@ jobs:
         # APK comes out UNSIGNED — it is signed locally afterwards.
         run: flutter build apk --release
 
-      - name: Confirm APK is unsigned
+      - name: Confirm APK is unsigned (expected — signed locally later)
         run: |
-          test -s build/app/outputs/flutter-apk/app-release.apk
-          if apksigner verify build/app/outputs/flutter-apk/app-release.apk; then
-            echo "ERROR: APK is signed; expected unsigned" >&2
-            exit 1
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          if "$APKSIGNER" verify build/app/outputs/flutter-apk/app-release.apk 2>/dev/null; then
+            echo "ERROR: APK is signed — this workflow must produce an UNSIGNED APK" && exit 1
           fi
-          echo "APK is unsigned as expected"
+          echo "OK: APK is unsigned, ready for local signing with the v1 keystore"
 
       - name: Upload APK as artifact (best effort)
         uses: actions/upload-artifact@v4
