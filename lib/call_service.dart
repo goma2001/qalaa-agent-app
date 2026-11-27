@@ -1,0 +1,635 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vibration/vibration.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+import 'api.dart';
+import 'webrtc_service.dart';
+
+// ---------------------------------------------------------------------------
+// Foreground service (Android): keeps the process alive so the WebSocket
+// stays connected while the app is backgrounded. The task isolate itself
+// only sends a heartbeat; all call logic lives in the main isolate.
+// ---------------------------------------------------------------------------
+
+@pragma('vm:entry-point')
+void startForegroundCallback() {
+  FlutterForegroundTask.setTaskHandler(_QalaaTaskHandler());
+}
+
+class _QalaaTaskHandler extends TaskHandler {
+  @override
+  Future<void> onStart(DateTime timestamp, TaskStarter starter) async {}
+
+  @override
+  void onRepeatEvent(DateTime timestamp) {
+    FlutterForegroundTask.sendDataToMain('heartbeat');
+  }
+
+  @override
+  Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {}
+}
+
+class Foreground {
+  static bool _initialized = false;
+
+  static void init() {
+    if (_initialized) return;
+    FlutterForegroundTask.init(
+      androidNotificationOptions: AndroidNotificationOptions(
+        channelId: 'qalaa_agent_calls',
+        channelName: 'استقبال مكالمات قلعة نت',
+        channelDescription: 'يبقي التطبيق متصلًا لاستقبال المكالمات',
+        channelImportance: NotificationChannelImportance.HIGH,
+        priority: NotificationPriority.HIGH,
+      ),
+      iosNotificationOptions: const IOSNotificationOptions(),
+      foregroundTaskOptions: ForegroundTaskOptions(
+        eventAction: ForegroundTaskEventAction.repeat(15000),
+        allowWakeLock: true,
+        allowWifiLock: true,
+        allowAutoRestart: true,
+      ),
+    );
+    _initialized = true;
+  }
+
+  static Future<void> start(String text) async {
+    if (await FlutterForegroundTask.isRunningService) return;
+    await FlutterForegroundTask.startService(
+      notificationTitle: 'قلعة نت — تطبيق الموظف',
+      notificationText: text,
+      callback: startForegroundCallback,
+    );
+  }
+
+  static Future<void> update(String text) async {
+    if (await FlutterForegroundTask.isRunningService) {
+      await FlutterForegroundTask.updateService(notificationText: text);
+    }
+  }
+
+  static Future<void> stop() async {
+    if (await FlutterForegroundTask.isRunningService) {
+      await FlutterForegroundTask.stopService();
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// App state: auth + agent profile + WebSocket + ringing + calls.
+// Single source of truth for the UI (ChangeNotifier).
+// ---------------------------------------------------------------------------
+
+enum SocketState { disconnected, connecting, connected }
+
+class AppState extends ChangeNotifier {
+  AppState({ApiClient? api}) : _api = api ?? ApiClient() {
+    webrtc = WebRtcService(
+      onSignalSend: (data) {
+        final callId = activeCall?.id;
+        if (callId == null) return;
+        _sendWs({
+          'type': 'signal',
+          'callId': callId,
+          'to': 'client',
+          'data': data,
+        });
+      },
+    );
+  }
+
+  final ApiClient _api;
+  final _storage = const FlutterSecureStorage();
+  late final WebRtcService webrtc;
+
+  AgentUser? user;
+  String? _token;
+  bool busy = false;
+  String? error;
+
+  SocketState socketState = SocketState.disconnected;
+  WebSocketChannel? _channel;
+  Timer? _reconnectTimer;
+  Timer? _pingTimer;
+  bool _wantSocket = false;
+  bool _disposed = false;
+
+  /// Owner-assigned departments are in [user]. This is only the LOCAL
+  /// display filter for the waiting queue (see CONTRACT.md): when the
+  /// assigned department is 'both', picking one here does NOT stop the
+  /// server ringing the agent for the other department.
+  String activeDept = 'tech';
+
+  List<CallDto> waiting = [];
+  List<CallDto> ringing = [];
+  List<CallDto> history = [];
+  CallDto? incomingCall;
+  CallDto? activeCall;
+  DateTime? _ringStartedAt;
+  bool accepting = false;
+
+  bool get loggedIn => user != null;
+  bool get isAvailable => user?.status == 'available';
+
+  final AudioPlayer _ringPlayer = AudioPlayer();
+  Timer? _vibrateTimer;
+  bool _ringingNow = false;
+
+  // -- auth ---------------------------------------------------------------
+
+  Future<bool> restoreSession() async {
+    String? token;
+    try {
+      token = await _storage.read(key: 'qalaa_token').timeout(
+            const Duration(seconds: 5),
+          );
+    } catch (_) {
+      token = null;
+    }
+    if (token == null || token.isEmpty) return false;
+    _token = token;
+    _api.setToken(token);
+    try {
+      user = await _api.me().timeout(const Duration(seconds: 10));
+    } catch (_) {
+      await _clearToken();
+      return false;
+    }
+    await _afterLogin();
+    return true;
+  }
+
+  Future<void> login(String username, String password) async {
+    busy = true;
+    error = null;
+    notifyListeners();
+    try {
+      final res = await _api
+          .login(username, password)
+          .timeout(const Duration(seconds: 15));
+      _token = res.token;
+      user = res.user;
+      await _storage.write(key: 'qalaa_token', value: res.token);
+      await _afterLogin();
+    } on ApiError catch (e) {
+      error = e.message;
+    } on TimeoutException {
+      error = 'انتهت مهلة الاتصال بالخادم — تحقق من الإنترنت وحاول مجددًا.';
+    } catch (_) {
+      error = 'تعذر الاتصال بالخادم — تحقق من الإنترنت وحاول مجددًا.';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _afterLogin() async {
+    await _loadActiveDept();
+    await Foreground.start(_serviceText());
+    _wantSocket = true;
+    connectSocket();
+    unawaited(loadHistory());
+  }
+
+  Future<void> logout() async {
+    _wantSocket = false;
+    _stopSocket();
+    await stopRinging();
+    await webrtc.dispose();
+    try {
+      await _api.logout().timeout(const Duration(seconds: 5));
+    } catch (_) {}
+    await _clearToken();
+    user = null;
+    waiting = [];
+    ringing = [];
+    history = [];
+    incomingCall = null;
+    activeCall = null;
+    await Foreground.stop();
+    notifyListeners();
+  }
+
+  Future<void> _clearToken() async {
+    _token = null;
+    _api.setToken(null);
+    try {
+      await _storage.delete(key: 'qalaa_token');
+    } catch (_) {}
+  }
+
+  // -- profile / status ---------------------------------------------------
+
+  Future<void> refreshMe() async {
+    try {
+      user = await _api.me();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> setStatus(String status) async {
+    if (user == null) return;
+    try {
+      user = await _api.setStatus(status);
+      await Foreground.update(_serviceText());
+      notifyListeners();
+    } on ApiError catch (e) {
+      error = e.message;
+      notifyListeners();
+    }
+  }
+
+  String _serviceText() {
+    if (user == null) return 'متصل — بانتظار المكالمات';
+    switch (user!.status) {
+      case 'available':
+        return 'متصل — متاح لاستقبال المكالمات';
+      case 'busy':
+        return 'متصل — مشغول';
+      case 'break':
+        return 'متصل — في استراحة';
+      default:
+        return 'متصل — بانتظار المكالمات';
+    }
+  }
+
+  // -- active department (LOCAL display filter only) ----------------------
+
+  Future<void> _loadActiveDept() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString('qalaa_active_dept');
+    final served = user?.servedDepartments ?? const ['tech'];
+    if (saved != null && served.contains(saved)) {
+      activeDept = saved;
+    } else {
+      activeDept = served.first;
+    }
+  }
+
+  Future<void> selectDept(String dept) async {
+    if (user != null && !user!.servedDepartments.contains(dept)) return;
+    activeDept = dept;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('qalaa_active_dept', dept);
+    notifyListeners();
+  }
+
+  List<CallDto> get visibleWaiting {
+    if (user != null && user!.department == 'both') {
+      return waiting.where((c) => c.department == activeDept).toList();
+    }
+    return waiting;
+  }
+
+  // -- history ------------------------------------------------------------
+
+  Future<void> loadHistory() async {
+    try {
+      history = await _api.history(limit: 100);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  // -- WebSocket ----------------------------------------------------------
+
+  void connectSocket() {
+    if (!_wantSocket || _token == null || _disposed) return;
+    _stopSocket();
+    socketState = SocketState.connecting;
+    notifyListeners();
+    try {
+      final channel = WebSocketChannel.connect(
+        Uri.parse('$kWsUrl/ws'),
+      );
+      _channel = channel;
+      channel.stream.listen(
+        _onWsMessage,
+        onError: (_) => _scheduleReconnect(),
+        onDone: _scheduleReconnect,
+        cancelOnError: true,
+      );
+      channel.sink.add(jsonEncode({
+        'type': 'register',
+        'role': 'agent',
+        'token': _token,
+      }));
+      socketState = SocketState.connected;
+      _pingTimer?.cancel();
+      _pingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+        _sendWs({'type': 'ping'});
+      });
+      notifyListeners();
+    } catch (_) {
+      _scheduleReconnect();
+    }
+  }
+
+  void _sendWs(Map<String, dynamic> msg) {
+    try {
+      _channel?.sink.add(jsonEncode(msg));
+    } catch (_) {
+      _scheduleReconnect();
+    }
+  }
+
+  /// Called from the foreground-task heartbeat (every 15 s).
+  void onTaskHeartbeat() {
+    if (!_wantSocket) return;
+    if (socketState != SocketState.connected) {
+      connectSocket();
+    } else {
+      _sendWs({'type': 'ping'});
+    }
+  }
+
+  void _scheduleReconnect() {
+    _stopSocket(keepWant: true);
+    if (!_wantSocket || _disposed) return;
+    socketState = SocketState.disconnected;
+    notifyListeners();
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer(const Duration(seconds: 3), () {
+      if (_wantSocket && !_disposed) connectSocket();
+    });
+  }
+
+  void _stopSocket({bool keepWant = false}) {
+    _pingTimer?.cancel();
+    _pingTimer = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    try {
+      _channel?.sink.close();
+    } catch (_) {}
+    _channel = null;
+    if (!keepWant) {
+      socketState = SocketState.disconnected;
+    }
+  }
+
+  void _onWsMessage(dynamic raw) {
+    Map<String, dynamic> msg;
+    try {
+      msg = jsonDecode(raw as String) as Map<String, dynamic>;
+    } catch (_) {
+      return;
+    }
+    final type = msg['type'] as String?;
+    switch (type) {
+      case 'registered':
+        _applySnapshot(msg);
+        break;
+      case 'queue:update':
+        _applySnapshot(msg);
+        break;
+      case 'call:ringing':
+        final call = _parseCall(msg);
+        if (call != null && user != null && call.agentId == user!.id) {
+          _startRing(call);
+        }
+        _applySnapshotIfPresent(msg);
+        break;
+      case 'call:new':
+        final call = _parseCall(msg);
+        if (call != null &&
+            call.status == 'ringing' &&
+            user != null &&
+            call.agentId == user!.id) {
+          // Fallback ring path (setRinging sends both call:ringing and
+          // call:new); never ring on call:new otherwise.
+          _startRing(call);
+        }
+        unawaited(loadHistory());
+        break;
+      case 'call:accepted':
+        final call = _parseCall(msg);
+        if (call != null && incomingCall?.id == call.id) {
+          unawaited(stopRinging());
+        }
+        unawaited(loadHistory());
+        break;
+      case 'call:ended':
+      case 'call:missed':
+      case 'call:rejected':
+        final call = _parseCall(msg);
+        if (call != null && incomingCall?.id == call.id) {
+          unawaited(stopRinging());
+        }
+        if (call != null && activeCall?.id == call.id) {
+          unawaited(_remoteCallEnded(call));
+        }
+        unawaited(loadHistory());
+        break;
+      case 'call:transferred':
+      case 'call:rated':
+        unawaited(loadHistory());
+        break;
+      case 'call:long':
+        // Long-call badge is shown from the active call timer; nothing
+        // extra to do — the flag rides on the next snapshot.
+        break;
+      case 'signal':
+        final callId = (msg['callId'] as num?)?.toInt();
+        final data = msg['data'];
+        if (callId != null &&
+            data is Map<String, dynamic> &&
+            activeCall?.id == callId) {
+          unawaited(webrtc.handleSignal(data));
+        }
+        break;
+      case 'error':
+        error = (msg['error'] as String?) ?? 'خطأ في الاتصال';
+        notifyListeners();
+        break;
+      case 'pong':
+        break;
+    }
+    notifyListeners();
+  }
+
+  CallDto? _parseCall(Map<String, dynamic> msg) {
+    final c = msg['call'];
+    if (c is Map<String, dynamic>) return CallDto.fromJson(c);
+    return null;
+  }
+
+  void _applySnapshot(Map<String, dynamic> msg) {
+    final w = msg['waiting'];
+    final r = msg['ringing'];
+    final a = msg['active'];
+    if (w is List) {
+      waiting = w
+          .map((e) => CallDto.fromJson(e as Map<String, dynamic>))
+          .toList();
+    }
+    if (r is List) {
+      ringing = r
+          .map((e) => CallDto.fromJson(e as Map<String, dynamic>))
+          .toList();
+    }
+    if (a is List) {
+      final mine = a
+          .map((e) => CallDto.fromJson(e as Map<String, dynamic>))
+          .where((c) => c.agentId == user?.id)
+          .toList();
+      // If the server says I have an active call (e.g. after reconnect),
+      // keep the call screen state consistent.
+      if (mine.isNotEmpty && activeCall == null && incomingCall == null) {
+        activeCall = mine.first;
+      }
+    }
+  }
+
+  void _applySnapshotIfPresent(Map<String, dynamic> msg) {
+    if (msg.containsKey('waiting') || msg.containsKey('ringing')) {
+      _applySnapshot(msg);
+    }
+  }
+
+  // -- ringing ------------------------------------------------------------
+
+  Future<void> _startRing(CallDto call) async {
+    if (incomingCall?.id == call.id && _ringingNow) return;
+    incomingCall = call;
+    _ringStartedAt = DateTime.now();
+    _ringingNow = true;
+    try {
+      await _ringPlayer.setReleaseMode(ReleaseMode.loop);
+      await _ringPlayer.setVolume(1.0);
+      await _ringPlayer.play(AssetSource('ringtone.wav'));
+    } catch (_) {}
+    try {
+      if (await Vibration.hasVibrator()) {
+        _vibrateTimer?.cancel();
+        _vibrateTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) {
+          Vibration.vibrate(duration: 500);
+        });
+        Vibration.vibrate(duration: 500);
+      }
+    } catch (_) {}
+    // Bring the app to the front (best effort — Android may block
+    // background launches; the notification tap is the fallback).
+    try {
+      FlutterForegroundTask.launchApp();
+    } catch (_) {}
+    await Foreground.update(
+      '📞 مكالمة واردة — ${call.clientName} (${call.clientPhone})',
+    );
+    notifyListeners();
+  }
+
+  Future<void> stopRinging() async {
+    if (!_ringingNow && incomingCall == null) return;
+    _ringingNow = false;
+    incomingCall = null;
+    _ringStartedAt = null;
+    _vibrateTimer?.cancel();
+    _vibrateTimer = null;
+    try {
+      await _ringPlayer.stop();
+    } catch (_) {}
+    await Foreground.update(_serviceText());
+    notifyListeners();
+  }
+
+  Duration get ringElapsed {
+    if (_ringStartedAt == null) return Duration.zero;
+    return DateTime.now().difference(_ringStartedAt!);
+  }
+
+  // -- call actions --------------------------------------------------------
+
+  /// Accept the ringing call. Mic is acquired BEFORE the POST, exactly
+  /// like the web admin. Returns false (with [error] set) on failure.
+  Future<bool> acceptCall(int callId) async {
+    if (accepting) return false;
+    accepting = true;
+    notifyListeners();
+    try {
+      await webrtc.prepare();
+    } catch (_) {
+      error = 'يلزم السماح باستخدام المايك للرد على المكالمة.';
+      accepting = false;
+      notifyListeners();
+      return false;
+    }
+    try {
+      final call = await _api.acceptCall(callId);
+      await stopRinging();
+      activeCall = call;
+      accepting = false;
+      notifyListeners();
+      return true;
+    } on ApiError catch (e) {
+      await webrtc.dispose();
+      error = e.message;
+      accepting = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<void> rejectCall(int callId) async {
+    await stopRinging();
+    try {
+      await _api.rejectCall(callId);
+    } on ApiError catch (e) {
+      error = e.message;
+    }
+    unawaited(loadHistory());
+    notifyListeners();
+  }
+
+  Future<void> endActiveCall() async {
+    final call = activeCall;
+    if (call == null) return;
+    try {
+      await _api.endCall(call.id);
+    } catch (_) {}
+    await _finishActiveCall();
+  }
+
+  Future<void> _remoteCallEnded(CallDto call) async {
+    if (activeCall?.id != call.id) return;
+    await _finishActiveCall();
+  }
+
+  Future<void> _finishActiveCall() async {
+    activeCall = null;
+    await webrtc.dispose();
+    // Ending a call starts the server's post-call auto-break: refresh the
+    // profile so the UI shows 'break' until it expires (or the agent taps
+    // 'available' to return early).
+    await refreshMe();
+    unawaited(loadHistory());
+    notifyListeners();
+  }
+
+  Future<void> setMuted(bool muted) async {
+    await webrtc.setMuted(muted);
+    notifyListeners();
+  }
+
+  Future<void> setSpeaker(bool on) async {
+    await webrtc.setSpeaker(on);
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _wantSocket = false;
+    _stopSocket();
+    _vibrateTimer?.cancel();
+    unawaited(_ringPlayer.dispose());
+    unawaited(webrtc.dispose());
+    super.dispose();
+  }
+}
