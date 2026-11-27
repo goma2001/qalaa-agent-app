@@ -1,0 +1,104 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+
+import 'call_service.dart';
+import 'screens/call_screens.dart';
+import 'screens/home_screen.dart';
+import 'screens/login_screen.dart';
+import 'theme.dart';
+
+/// Qalaa Net — agent app (Android).
+///
+/// Startup is intentionally light: the first frame renders immediately and
+/// the saved session is restored afterwards (5 s timeout, falls back to
+/// the login screen). No permission dialog runs before the first frame.
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  Foreground.init();
+  final appState = AppState();
+  FlutterForegroundTask.addTaskDataCallback((data) {
+    if (data == 'heartbeat') appState.onTaskHeartbeat();
+  });
+  runApp(QalaaAgentApp(state: appState));
+}
+
+class QalaaAgentApp extends StatelessWidget {
+  const QalaaAgentApp({super.key, required this.state});
+
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'قلعة نت — الموظف',
+      debugShowCheckedModeBanner: false,
+      theme: QalaaTheme.dark,
+      locale: const Locale('ar'),
+      supportedLocales: const [Locale('ar')],
+      builder: (context, child) {
+        // Arabic-first RTL for every screen (no localization delegates
+        // needed — all strings in the app are Arabic).
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
+      home: _Root(state: state),
+    );
+  }
+}
+
+class _Root extends StatefulWidget {
+  const _Root({required this.state});
+
+  final AppState state;
+
+  @override
+  State<_Root> createState() => _RootState();
+}
+
+class _RootState extends State<_Root> {
+  bool _restoring = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await widget.state.restoreSession();
+      if (mounted) setState(() => _restoring = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_restoring) {
+      return const Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('🏰', style: TextStyle(fontSize: 56)),
+              SizedBox(height: 16),
+              Text(
+                'قلعة نت',
+                style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900),
+              ),
+              SizedBox(height: 20),
+              CircularProgressIndicator(),
+            ],
+          ),
+        ),
+      );
+    }
+    return ListenableBuilder(
+      listenable: widget.state,
+      builder: (context, _) {
+        final st = widget.state;
+        if (!st.loggedIn) return LoginScreen(state: st);
+        if (st.incomingCall != null) return IncomingCallScreen(state: st);
+        if (st.activeCall != null) return CallScreen(state: st);
+        return HomeScreen(state: st);
+      },
+    );
+  }
+}
