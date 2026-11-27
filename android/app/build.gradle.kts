@@ -1,0 +1,73 @@
+plugins {
+    id("com.android.application")
+    id("kotlin-android")
+    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    id("dev.flutter.flutter-gradle-plugin")
+}
+
+// Release signing: the keystore and its passwords live OUTSIDE the project
+// in ~/workspace/keystores/ (qalaa-agent-release.properties). They are never
+// stored inside agent-app/. If the file is missing (e.g. CI), the release
+// build is UNSIGNED (signingConfig null) — the APK is signed locally
+// afterwards with the v1 keystore via apksigner. It must NOT fall back to
+// the debug key: a debug-signed release would install but could never be
+// replaced by a properly signed update.
+val keystorePropertiesFile = file("${System.getProperty("user.home")}/workspace/keystores/qalaa-agent-release.properties")
+val keystoreProperties = java.util.Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(java.io.FileInputStream(keystorePropertiesFile))
+}
+
+android {
+    namespace = "com.qalaa.agent"
+    compileSdk = flutter.compileSdkVersion
+    ndkVersion = flutter.ndkVersion
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
+    }
+
+    kotlinOptions {
+        jvmTarget = JavaVersion.VERSION_11.toString()
+    }
+
+    signingConfigs {
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+                storeFile = file(keystoreProperties["storeFile"] as String)
+                storePassword = keystoreProperties["storePassword"] as String
+            }
+        }
+    }
+
+    defaultConfig {
+        applicationId = "com.qalaa.agent"
+        // flutter_webrtc needs API 24+.
+        minSdk = 24
+        targetSdk = flutter.targetSdkVersion
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
+    }
+
+    buildTypes {
+        release {
+            // Signed only when the keystore properties exist; otherwise
+            // unsigned (CI) — signed locally afterwards with apksigner.
+            signingConfig = if (keystorePropertiesFile.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                null
+            }
+            // R8 is on by default for release; keep the launcher activity.
+            isMinifyEnabled = false
+            isShrinkResources = false
+        }
+    }
+}
+
+flutter {
+    source = "../.."
+}
