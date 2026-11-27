@@ -8,11 +8,18 @@
 # `flutter build`. CI runs it automatically (see .github/workflows/build-apk.yml).
 # It is idempotent and verifies nothing secret: the decoded bytes are exactly
 # the committed files (round-trip md5-checked when created).
+# After a successful decode the .b64 source is DELETED: the 5 launcher icons
+# live under android/app/src/main/res/mipmap-*, and Android's resource merger
+# rejects any file there whose name does not end with .xml or .png — leaving
+# ic_launcher.png.b64 in place fails :app:mergeReleaseResources. (CI-only:
+# do not run this in the source tree — there the *.b64 files are the
+# committed form; in CI the checkout has only the *.b64 files.)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 count=0
 while IFS= read -r -d '' f; do
   base64 -d "$f" > "${f%.b64}"
+  rm -f "$f"
   count=$((count + 1))
 done < <(find . -name '*.b64' -type f -print0)
 echo "restored $count binary file(s)"
