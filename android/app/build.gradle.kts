@@ -1,3 +1,6 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
@@ -13,9 +16,9 @@ plugins {
 // the debug key: a debug-signed release would install but could never be
 // replaced by a properly signed update.
 val keystorePropertiesFile = file("${System.getProperty("user.home")}/workspace/keystores/qalaa-agent-release.properties")
-val keystoreProperties = java.util.Properties()
+val keystoreProperties = Properties()
 if (keystorePropertiesFile.exists()) {
-    keystoreProperties.load(java.io.FileInputStream(keystorePropertiesFile))
+    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
 android {
