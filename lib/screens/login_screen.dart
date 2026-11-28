@@ -238,7 +238,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                         const SizedBox(height: 20),
                         const Text(
-                          'الإصدار 1.1.5 • قلعة نت — تطبيق الموظف',
+                          'الإصدار 1.1.6 • قلعة نت — تطبيق الموظف',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 11,
