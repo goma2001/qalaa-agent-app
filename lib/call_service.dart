@@ -10,6 +10,7 @@ import 'package:vibration/vibration.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'api.dart';
+import 'services/overlay_service.dart';
 import 'services/update_service.dart';
 import 'webrtc_service.dart';
 
@@ -92,6 +93,7 @@ enum SocketState { disconnected, connecting, connected }
 
 class AppState extends ChangeNotifier {
   AppState({ApiClient? api}) : _api = api ?? ApiClient() {
+    overlay = OverlayService(onMessage: _handleOverlayMessage);
     webrtc = WebRtcService(
       onSignalSend: (data) {
         final callId = activeCall?.id;
@@ -109,6 +111,13 @@ class AppState extends ChangeNotifier {
   final ApiClient _api;
   final _storage = const FlutterSecureStorage();
   late final WebRtcService webrtc;
+
+  // Floating overlay button (v1.1.5): a castle button over other apps that
+  // shows incoming calls instantly, even when the app is closed.
+  late final OverlayService overlay;
+  bool overlayEnabled = true;
+  bool overlayPermission = false;
+  bool _overlayListening = false;
 
   AgentUser? user;
   String? _token;
@@ -170,6 +179,113 @@ class AppState extends ChangeNotifier {
     } finally {
       downloadingUpdate = false;
       notifyListeners();
+    }
+  }
+
+  // -- floating overlay button -------------------------------------------
+  // The overlay is a separate FlutterEngine showing a castle button over
+  // other apps. The main app owns all call logic; it only pushes state
+  // (status / ringing / active / idle) and handles the overlay's taps.
+
+  /// Runs once per login: restores the toggle, checks (never requests) the
+  /// overlay permission, and shows the bubble if everything is on.
+  Future<void> _initOverlay() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      overlayEnabled = prefs.getBool('qalaa_overlay_enabled') ?? true;
+    } catch (_) {}
+    if (!_overlayListening) {
+      _overlayListening = true;
+      overlay.listen();
+    }
+    if (!overlayEnabled) return;
+    overlayPermission = await overlay.isPermissionGranted();
+    if (overlayPermission) {
+      await overlay.show();
+      _pushOverlayStatus();
+    }
+    notifyListeners();
+  }
+
+  /// Home-screen toggle. Turning it on without the permission opens the
+  /// system "Display over other apps" page (a user gesture, so it is the
+  /// right place to ask). Turning it off hides the bubble.
+  Future<void> setOverlayEnabled(bool value) async {
+    overlayEnabled = value;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('qalaa_overlay_enabled', value);
+    } catch (_) {}
+    if (!value) {
+      await overlay.hide();
+      notifyListeners();
+      return;
+    }
+    overlayPermission = await overlay.isPermissionGranted();
+    if (!overlayPermission) {
+      overlayPermission = await overlay.requestPermission();
+    }
+    if (overlayPermission) {
+      await overlay.show();
+      _pushOverlayStatus();
+    }
+    notifyListeners();
+  }
+
+  void _pushOverlayStatus() {
+    if (!overlayEnabled || !overlayPermission || !overlay.isShown) return;
+    unawaited(overlay.push(OverlayMessage.status(
+        connected: socketState == SocketState.connected)));
+  }
+
+  void _pushOverlayRinging(CallDto call) {
+    if (!overlayEnabled || !overlayPermission || !overlay.isShown) return;
+    unawaited(overlay.push(OverlayMessage.ringing(
+      callId: call.id,
+      name: call.clientName,
+      phone: call.clientPhone,
+      dept: call.department,
+    )));
+  }
+
+  void _pushOverlayActive(CallDto call) {
+    if (!overlayEnabled || !overlayPermission || !overlay.isShown) return;
+    unawaited(overlay.push(OverlayMessage.active(
+      callId: call.id,
+      name: call.clientName,
+      phone: call.clientPhone,
+    )));
+  }
+
+  void _pushOverlayIdle() {
+    if (!overlayEnabled || !overlayPermission || !overlay.isShown) return;
+    unawaited(overlay.push(OverlayMessage.idle()));
+  }
+
+  /// Taps/actions coming back from the overlay window.
+  void _handleOverlayMessage(OverlayMessage msg) {
+    switch (msg.kind) {
+      case 'open':
+        // Bring the main app to the front; it shows the home / call screen.
+        try {
+          FlutterForegroundTask.launchApp();
+        } catch (_) {}
+        break;
+      case 'accept':
+        if (msg.callId != null) unawaited(acceptCall(msg.callId!));
+        break;
+      case 'reject':
+        if (msg.callId != null) unawaited(rejectCall(msg.callId!));
+        break;
+      case 'end':
+        if (msg.callId != null) {
+          if (activeCall?.id == msg.callId) {
+            unawaited(endActiveCall());
+          } else {
+            unawaited(endElsewhereCall(msg.callId!));
+          }
+        }
+        break;
     }
   }
 
@@ -268,12 +384,14 @@ class AppState extends ChangeNotifier {
     unawaited(loadHistory());
     unawaited(loadCurrentVersion());
     unawaited(checkForUpdate());
+    unawaited(_initOverlay());
   }
 
   Future<void> logout() async {
     _wantSocket = false;
     _stopSocket();
     await stopRinging();
+    await overlay.hide();
     await webrtc.dispose();
     try {
       await _api.logout().timeout(const Duration(seconds: 5));
@@ -397,6 +515,7 @@ class AppState extends ChangeNotifier {
       _pingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
         _sendWs({'type': 'ping'});
       });
+      _pushOverlayStatus();
       notifyListeners();
     } catch (_) {
       _scheduleReconnect();
@@ -425,6 +544,7 @@ class AppState extends ChangeNotifier {
     _stopSocket(keepWant: true);
     if (!_wantSocket || _disposed) return;
     socketState = SocketState.disconnected;
+    _pushOverlayStatus();
     notifyListeners();
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(const Duration(seconds: 3), () {
@@ -600,6 +720,7 @@ class AppState extends ChangeNotifier {
     incomingCall = call;
     _ringStartedAt = DateTime.now();
     _ringingNow = true;
+    _pushOverlayRinging(call);
     try {
       await _ringPlayer.setReleaseMode(ReleaseMode.loop);
       await _ringPlayer.setVolume(1.0);
@@ -632,6 +753,11 @@ class AppState extends ChangeNotifier {
     _ringStartedAt = null;
     _vibrateTimer?.cancel();
     _vibrateTimer = null;
+    if (activeCall != null) {
+      _pushOverlayActive(activeCall!);
+    } else {
+      _pushOverlayIdle();
+    }
     try {
       await _ringPlayer.stop();
     } catch (_) {}
@@ -666,6 +792,7 @@ class AppState extends ChangeNotifier {
       activeCall = call;
       _acceptedHere.add(call.id);
       accepting = false;
+      _pushOverlayActive(call);
       notifyListeners();
       return true;
     } on ApiError catch (e) {
@@ -707,6 +834,7 @@ class AppState extends ChangeNotifier {
     if (id != null) _acceptedHere.remove(id);
     activeCall = null;
     await webrtc.dispose();
+    _pushOverlayIdle();
     // Ending a call starts the server's post-call auto-break: refresh the
     // profile so the UI shows 'break' until it expires (or the agent taps
     // 'available' to return early).
@@ -742,6 +870,7 @@ class AppState extends ChangeNotifier {
     _disposed = true;
     _wantSocket = false;
     _stopSocket();
+    overlay.dispose();
     _vibrateTimer?.cancel();
     unawaited(_ringPlayer.dispose());
     unawaited(webrtc.dispose());
