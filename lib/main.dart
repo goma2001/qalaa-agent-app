@@ -3,6 +3,7 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'call_service.dart';
+import 'overlay_main.dart';
 import 'screens/call_screens.dart';
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
@@ -21,6 +22,14 @@ void main() {
     if (data == 'heartbeat') appState.onTaskHeartbeat();
   });
   runApp(QalaaAgentApp(state: appState));
+}
+
+/// Floating overlay entry point (flutter_overlay_window): a separate
+/// FlutterEngine showing the castle button over other apps. It shares no
+/// state with main() — the two sides talk only through overlay messages.
+@pragma('vm:entry-point')
+void overlayMain() {
+  runApp(const OverlayApp());
 }
 
 class QalaaAgentApp extends StatelessWidget {
