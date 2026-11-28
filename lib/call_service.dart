@@ -132,6 +132,17 @@ class AppState extends ChangeNotifier {
   List<CallDto> history = [];
   CallDto? incomingCall;
   CallDto? activeCall;
+
+  /// Calls this app session accepted itself (ids). A snapshot re-adopts an
+  /// active call only from this set: if the agent accepted on the web admin
+  /// (or another device), the app must NOT open an in-call screen for it —
+  /// it has no WebRTC session for that call. Those calls show in
+  /// [activeElsewhere] instead.
+  final Set<int> _acceptedHere = {};
+
+  /// My active calls accepted on another endpoint (web admin or another
+  /// device). Shown on the home screen with an End button.
+  List<CallDto> activeElsewhere = [];
   DateTime? _ringStartedAt;
   bool accepting = false;
 
@@ -425,6 +436,10 @@ class AppState extends ChangeNotifier {
         if (call != null && activeCall?.id == call.id) {
           unawaited(_remoteCallEnded(call));
         }
+        if (call != null) {
+          activeElsewhere.removeWhere((c) => c.id == call.id);
+          _acceptedHere.remove(call.id);
+        }
         unawaited(loadHistory());
         break;
       case 'call:transferred':
@@ -479,10 +494,18 @@ class AppState extends ChangeNotifier {
           .map((e) => CallDto.fromJson(e as Map<String, dynamic>))
           .where((c) => c.agentId == user?.id)
           .toList();
-      // If the server says I have an active call (e.g. after reconnect),
-      // keep the call screen state consistent.
+      // My calls active on another endpoint (accepted on the web admin):
+      // home-screen banner only, never the in-call screen.
+      activeElsewhere =
+          mine.where((c) => !_acceptedHere.contains(c.id)).toList();
+      // Re-adopt an active call only if THIS app session accepted it, e.g.
+      // after a socket reconnect — the peer connection is still alive in
+      // this isolate then. Adopting a call accepted elsewhere would open
+      // a call screen with no audio.
       if (mine.isNotEmpty && activeCall == null && incomingCall == null) {
-        activeCall = mine.first;
+        final adopted =
+            mine.where((c) => _acceptedHere.contains(c.id)).toList();
+        if (adopted.isNotEmpty) activeCall = adopted.first;
       }
     }
   }
@@ -564,6 +587,7 @@ class AppState extends ChangeNotifier {
       final call = await _api.acceptCall(callId);
       await stopRinging();
       activeCall = call;
+      _acceptedHere.add(call.id);
       accepting = false;
       notifyListeners();
       return true;
@@ -602,12 +626,26 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _finishActiveCall() async {
+    final id = activeCall?.id;
+    if (id != null) _acceptedHere.remove(id);
     activeCall = null;
     await webrtc.dispose();
     // Ending a call starts the server's post-call auto-break: refresh the
     // profile so the UI shows 'break' until it expires (or the agent taps
     // 'available' to return early).
     await refreshMe();
+    unawaited(loadHistory());
+    notifyListeners();
+  }
+
+  /// End a call of mine that is active on another endpoint (web admin).
+  /// The server lets the assigned agent end it from any endpoint.
+  Future<void> endElsewhereCall(int callId) async {
+    try {
+      await _api.endCall(callId);
+    } catch (_) {}
+    activeElsewhere.removeWhere((c) => c.id == callId);
+    _acceptedHere.remove(callId);
     unawaited(loadHistory());
     notifyListeners();
   }
