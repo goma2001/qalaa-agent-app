@@ -195,6 +195,73 @@ button that pushes a fake ringing call (id -1, never sent to the server;
 any tap on it just clears it, auto-clears after 15 s) to prove the channel
 end-to-end on the device.
 
+### FCM push notifications (v1.2.0) — the closed-app fix
+The overlay alone CANNOT deliver calls to a fully closed app (proven live
+2026-11-28: call #40 with the app closed never reached anything while the
+bubble stayed visible). The WebSocket and the ringing live in the main
+isolate, which dies with the app; the overlay engine has no socket and no
+call logic. FCM is the fix: a high-priority data message wakes the app
+process even when fully killed.
+
+- Firebase project: `tazkiri-514503` (the existing Tazkiri project — no new
+  project). Android app `com.qalaa.agent` ("Qalaa Agent", app id
+  `1:751220810772:android:ea7e04e79b83f5f4597301`, no SHA keys).
+  `android/app/google-services.json` IS committed (client config, not a
+  secret). The Admin SDK service-account JSON is NEVER committed: local
+  copy `~/workspace/keystores/qalaa-fcm-service-account.json` (mode 600),
+  server copy `/var/www/qalaa-call/firebase-service-account.json`
+  (mode 600).
+- Server: `users.fcm_token` column (migration on boot, same pattern as
+  `telegram_chat_id`). `POST /api/agents/me/fcm-token` (requireAuth,
+  body `{fcm_token}`; non-string → 400; `''` clears the token on logout;
+  the token never appears in `publicUser` or any response). In `setRinging`,
+  after the WS message, the server ALSO sends an FCM HTTP v1 data-only
+  message to the agent's stored token (if any): `data =
+  {type:'call:ringing', call_id, client_name, client_phone, department}`,
+  Android priority HIGH, `collapse_key: 'call-<id>'`, ttl 86400s. Sent on
+  every (re-)ring; the collapse key dedupes. The push is fire-and-forget
+  wrapped in try/catch — a failed push NEVER breaks the WS ring.
+- Server auth: hand-rolled RS256 JWT with `node:crypto` (no new npm
+  dependencies): iss = service-account `client_email`, scope
+  `firebase.messaging`, aud `oauth2.googleapis.com/token`, exp 1 h;
+  POST to the token endpoint, access token cached until expiry; POST to
+  `fcm.googleapis.com/v1/projects/<project_id>/messages:send` with
+  `project_id` read from the JSON file at boot. Config load order: env
+  `FCM_SERVICE_ACCOUNT_PATH`, then `<server-dir>/firebase-service-account.json`,
+  then the keystores path. No file found → FCM disabled with a log warning,
+  WS ring unaffected. Verified locally with a fake token: FCM answered
+  400 `INVALID_ARGUMENT` ("not a valid FCM registration token") — auth +
+  send proven end-to-end up to FCM; a real device token is accepted.
+- App: `firebase_core` + `firebase_messaging` + `flutter_local_notifications`.
+  `Firebase.initializeApp()` in `main()` before `runApp`;
+  `FirebaseMessaging.onBackgroundMessage` registered there (top-level
+  `@pragma('vm:entry-point')` handler in `lib/services/fcm_service.dart`).
+  On login (and every start while logged in) the app POSTs its FCM token
+  (`FcmService.register()`); `onTokenRefresh` re-registers. Logout clears
+  the stored token (`registerFcmToken('')`).
+- Foreground `onMessage` with `type == 'call:ringing'` routes into the
+  SAME ring path (`AppState._handleFcmRing` → `_startRing`, deduped by
+  call id, skipped while a call is active). Background/killed messages go
+  through the top-level handler, which shows a full-screen-intent
+  incoming-call notification (channel `qalaa_calls_fcm`, importance max,
+  category call, `USE_FULL_SCREEN_INTENT` permission in the manifest).
+  Notification id = call id, so a re-ring updates the same notification.
+  Tap-to-open only in v1.2.0 — NO Accept/Reject actions on the notification;
+  tapping opens the app, WS connects, and the snapshot re-ring shows the
+  call screen. The handler is tolerant of missing fields and never throws.
+- Known limits: (1) on Android 14+, the full-screen pop needs the system
+  "full-screen notifications" grant; if it does not pop on first install,
+  the notification still shows as a heads-up banner and the user can tap
+  it (enable it in Settings → Apps → قلعة نت الموظف → Notifications).
+  (2) Same device, two agents: logging in as agent B overwrites the token
+  for B, but A's row keeps the stale token until A logs out (logout clears
+  it) — a push could briefly reach the wrong agent's row on a shared
+  device. (3) The app uses the classic FCM registration token
+  (`getToken`, deprecated in firebase_messaging 17.x in favour of the FID
+  `register()`/`onRegistered` APIs) deliberately: the server send is
+  validated for registration tokens, while FID-as-`message.token` is
+  unverified from here — migrate only once the FID path is proven.
+
 ### Server → app messages the app handles
 | type | payload | app action |
 |---|---|---|
@@ -267,10 +334,9 @@ How the server picks who rings (`tryAssignNext` + `setRinging`, server.js):
   45 s timer expire, delays the customer, and (on reject) creates a ticket.
 
 ## Out of scope for v1 (documented, not built)
-- FCM push / ringing when the app is fully killed: NO Firebase project, NO
-  FCM credentials in v1. The app rings while running or backgrounded (foreground
-  service keeps the WS alive). Killed-app ringing needs a Firebase project +
-  a server-side FCM sender (phase 2).
+- FCM push / ringing when the app is fully killed: SHIPPED in v1.2.0 (see
+  the FCM section above). Before that: NO Firebase project, NO FCM
+  credentials — the app rang only while running or backgrounded.
 - Video diagnosis (client camera → agent): web-only in v1, not implemented.
 - Consults / three-way calls, tickets, voicemails, callbacks, appointments,
   chat with the client, transfer, quality review, performance stats: NOT in v1.
