@@ -93,42 +93,59 @@ class _HomeScreenState extends State<HomeScreen> {
           if (user == null) {
             return const Center(child: CircularProgressIndicator());
           }
-          return Column(
-            children: [
-              _connectionBar(st),
-              if (st.activeElsewhere.isNotEmpty) _elsewhereCard(st),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                child: _profileCard(st, user),
-              ),
-              const SizedBox(height: 12),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: _statusCard(st),
-              ),
-              const SizedBox(height: 12),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: _deptCard(st, user),
-              ),
-              const SizedBox(height: 12),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: _updateCard(st),
-              ),
-              const SizedBox(height: 12),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: _overlayCard(st),
-              ),
-              const SizedBox(height: 12),
-              _tabs(),
-              Expanded(
-                child: _tab == 0
-                    ? _queueTab(st)
-                    : _historyTab(st),
-              ),
-            ],
+          // The whole home screen is ONE scrollable list (v1.1.7): the
+          // cards above used to sit in a fixed Column with the queue list
+          // in an Expanded below, so on a short screen the lower cards
+          // (update, overlay) were pushed below the fold with NO way to
+          // scroll to them — the floating-button toggle was unreachable.
+          // Now everything scrolls together: cards, tabs, queue/history.
+          return RefreshIndicator(
+            onRefresh: () => _tab == 0 ? st.refreshMe() : st.loadHistory(),
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                SliverToBoxAdapter(child: _connectionBar(st)),
+                if (st.activeElsewhere.isNotEmpty)
+                  SliverToBoxAdapter(child: _elsewhereCard(st)),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    child: _profileCard(st, user),
+                  ),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: _statusCard(st),
+                  ),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: _deptCard(st, user),
+                  ),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: _updateCard(st),
+                  ),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: _overlayCard(st),
+                  ),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                SliverToBoxAdapter(child: _tabs()),
+                if (_tab == 0) _queueSliver(st) else _historySliver(st),
+              ],
+            ),
           );
         },
       ),
@@ -654,24 +671,25 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _queueTab(AppState st) {
+  Widget _queueSliver(AppState st) {
     final queue = st.visibleWaiting;
     if (queue.isEmpty) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
-            'الطابور فارغ — لا توجد مكالمات بانتظار في قسمك.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: QalaaTheme.muted),
+      return const SliverToBoxAdapter(
+        child: Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Text(
+              'الطابور فارغ — لا توجد مكالمات بانتظار في قسمك.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: QalaaTheme.muted),
+            ),
           ),
         ),
       );
     }
-    return RefreshIndicator(
-      onRefresh: () async => st.refreshMe(),
-      child: ListView.builder(
-        padding: const EdgeInsets.all(16),
+    return SliverPadding(
+      padding: const EdgeInsets.all(16),
+      sliver: SliverList.builder(
         itemCount: queue.length,
         itemBuilder: (context, i) {
           final c = queue[i];
@@ -743,33 +761,34 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _historyTab(AppState st) {
+  Widget _historySliver(AppState st) {
     final list = st.history;
     if (list.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'لا توجد مكالمات بعد.',
-                style: TextStyle(color: QalaaTheme.muted),
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton(
-                onPressed: () => st.loadHistory(),
-                child: const Text('تحديث'),
-              ),
-            ],
+      return SliverToBoxAdapter(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'لا توجد مكالمات بعد.',
+                  style: TextStyle(color: QalaaTheme.muted),
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton(
+                  onPressed: () => st.loadHistory(),
+                  child: const Text('تحديث'),
+                ),
+              ],
+            ),
           ),
         ),
       );
     }
-    return RefreshIndicator(
-      onRefresh: () => st.loadHistory(),
-      child: ListView.builder(
-        padding: const EdgeInsets.all(16),
+    return SliverPadding(
+      padding: const EdgeInsets.all(16),
+      sliver: SliverList.builder(
         itemCount: list.length,
         itemBuilder: (context, i) {
           final c = list[i];
