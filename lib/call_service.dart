@@ -10,6 +10,7 @@ import 'package:vibration/vibration.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'api.dart';
+import 'services/update_service.dart';
 import 'webrtc_service.dart';
 
 // ---------------------------------------------------------------------------
@@ -114,6 +115,64 @@ class AppState extends ChangeNotifier {
   bool busy = false;
   String? error;
 
+  // In-app update (v1.1.4).
+  final UpdateService updateService = UpdateService(kBaseUrl);
+  String? currentVersion;
+  UpdateInfo? availableUpdate;
+  bool checkingUpdate = false;
+  bool downloadingUpdate = false;
+  double downloadProgress = 0;
+  String? updateError;
+
+  /// Loads the installed version label once (e.g. "1.1.4 (6)").
+  Future<void> loadCurrentVersion() async {
+    try {
+      currentVersion = await updateService.localVersionLabel();
+    } catch (_) {
+      currentVersion = null;
+    }
+    notifyListeners();
+  }
+
+  /// Checks the server for a newer build. Silent on failure — the card
+  /// shows "تعذّر التحقق" with a retry button.
+  Future<void> checkForUpdate() async {
+    if (checkingUpdate) return;
+    checkingUpdate = true;
+    updateError = null;
+    notifyListeners();
+    try {
+      availableUpdate = await updateService.checkForUpdate();
+    } catch (_) {
+      availableUpdate = null;
+      updateError = 'تعذّر التحقق من التحديث — تحقق من الإنترنت وحاول مجددًا.';
+    } finally {
+      checkingUpdate = false;
+      notifyListeners();
+    }
+  }
+
+  /// Downloads the available update and opens the system installer.
+  Future<void> downloadAndInstallUpdate() async {
+    final info = availableUpdate;
+    if (info == null || downloadingUpdate) return;
+    downloadingUpdate = true;
+    downloadProgress = 0;
+    updateError = null;
+    notifyListeners();
+    try {
+      await updateService.downloadAndInstall(info, (p) {
+        downloadProgress = p;
+        notifyListeners();
+      });
+    } catch (e) {
+      updateError = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      downloadingUpdate = false;
+      notifyListeners();
+    }
+  }
+
   SocketState socketState = SocketState.disconnected;
   WebSocketChannel? _channel;
   Timer? _reconnectTimer;
@@ -207,6 +266,8 @@ class AppState extends ChangeNotifier {
     _wantSocket = true;
     connectSocket();
     unawaited(loadHistory());
+    unawaited(loadCurrentVersion());
+    unawaited(checkForUpdate());
   }
 
   Future<void> logout() async {
