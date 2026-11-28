@@ -99,4 +99,35 @@ void main() {
       expect(CallKitService.callIdOf(params), isNull);
     });
   });
+
+  group('CallKitService.buildParams inquiry (v1.2.4)', () {
+    test('carries the inquiry in extra when present', () {
+      final params = CallKitService.buildParams(
+        callId: 42,
+        name: 'أحمد',
+        phone: '+966500000001',
+        department: 'tech',
+        inquiry: 'النت بطيء من أمس',
+      );
+      expect(params.extra?['inquiry'], 'النت بطيء من أمس');
+    });
+
+    test('omits inquiry from extra when empty or absent', () {
+      final noInquiry = CallKitService.buildParams(
+        callId: 42,
+        name: 'أحمد',
+        phone: '+966500000001',
+        department: 'tech',
+      );
+      expect(noInquiry.extra?.containsKey('inquiry'), false);
+      final empty = CallKitService.buildParams(
+        callId: 42,
+        name: 'أحمد',
+        phone: '+966500000001',
+        department: 'tech',
+        inquiry: '',
+      );
+      expect(empty.extra?.containsKey('inquiry'), false);
+    });
+  });
 }
