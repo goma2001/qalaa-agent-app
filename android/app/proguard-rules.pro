@@ -5,3 +5,11 @@
 -keep class flutter.overlay.window.flutter_overlay_window.OverlayService { *; }
 -keep class com.pravera.flutter_foreground_task.** { *; }
 -keep class io.flutter.embedding.** { *; }
+
+# Play Core (v1.1.6 fix): Flutter's deferred-components support
+# (FlutterPlayStoreSplitApplication / PlayStoreDeferredComponentManager)
+# references com.google.android.play.core classes, but the library is not a
+# dependency of this app and that code never runs. Without these rules R8
+# fails the build with missing-class errors (CI run #78).
+-dontwarn com.google.android.play.core.**
+-keep class com.google.android.play.core.** { *; }
