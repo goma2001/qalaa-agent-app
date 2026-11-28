@@ -233,13 +233,19 @@ class AppState extends ChangeNotifier {
   }
 
   void _pushOverlayStatus() {
-    if (!overlayEnabled || !overlayPermission || !overlay.isShown) return;
+    // NOTE (v1.1.6): pushes are gated only on the toggle + permission.
+    // They used to also require overlay.isShown, but that flag is
+    // process-local memory while the bubble is process-external state —
+    // after a restart/re-show the two can desync and every push is then
+    // silently skipped while the bubble stays visible. Pushing when no
+    // overlay is up is harmless (the plugin call just fails, caught).
+    if (!overlayEnabled || !overlayPermission) return;
     unawaited(overlay.push(OverlayMessage.status(
         connected: socketState == SocketState.connected)));
   }
 
   void _pushOverlayRinging(CallDto call) {
-    if (!overlayEnabled || !overlayPermission || !overlay.isShown) return;
+    if (!overlayEnabled || !overlayPermission) return;
     unawaited(overlay.push(OverlayMessage.ringing(
       callId: call.id,
       name: call.clientName,
@@ -249,7 +255,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _pushOverlayActive(CallDto call) {
-    if (!overlayEnabled || !overlayPermission || !overlay.isShown) return;
+    if (!overlayEnabled || !overlayPermission) return;
     unawaited(overlay.push(OverlayMessage.active(
       callId: call.id,
       name: call.clientName,
@@ -258,12 +264,48 @@ class AppState extends ChangeNotifier {
   }
 
   void _pushOverlayIdle() {
-    if (!overlayEnabled || !overlayPermission || !overlay.isShown) return;
+    if (!overlayEnabled || !overlayPermission) return;
     unawaited(overlay.push(OverlayMessage.idle()));
+  }
+
+  /// Test the overlay end-to-end from the home card: pushes a fake ringing
+  /// call (id -1, never sent to the server) so the user can see whether
+  /// the card pops. Accepts/rejects of the fake call from the overlay just
+  /// clear it; it also clears itself after 15 s.
+  Timer? _overlayTestTimer;
+  bool _overlayTestActive = false;
+
+  void testOverlay() {
+    if (!overlayEnabled || !overlayPermission) return;
+    _overlayTestActive = true;
+    _pushOverlayRinging(CallDto(
+      id: -1,
+      clientName: 'مكالمة تجريبية',
+      clientPhone: '+966500000001',
+      department: activeDept,
+      status: 'ringing',
+      agentId: user?.id,
+    ));
+    _overlayTestTimer?.cancel();
+    _overlayTestTimer = Timer(const Duration(seconds: 15), () {
+      if (_overlayTestActive) {
+        _overlayTestActive = false;
+        _pushOverlayIdle();
+      }
+    });
+    notifyListeners();
   }
 
   /// Taps/actions coming back from the overlay window.
   void _handleOverlayMessage(OverlayMessage msg) {
+    // The fake test call (id -1) never touches the server: any tap on its
+    // card just clears it.
+    if (msg.callId == -1) {
+      _overlayTestActive = false;
+      _overlayTestTimer?.cancel();
+      _pushOverlayIdle();
+      return;
+    }
     switch (msg.kind) {
       case 'open':
         // Bring the main app to the front; it shows the home / call screen.
@@ -677,6 +719,11 @@ class AppState extends ChangeNotifier {
       // snapshots never double-ring.
       final myRinging = ringing.where((c) => c.agentId == user?.id).toList();
       if (myRinging.isNotEmpty && activeCall == null) {
+        // Re-push on EVERY snapshot (v1.1.6): _startRing's dedupe would
+        // suppress all later pushes, so a single lost overlay message
+        // meant the card never appeared. The push is idempotent — the
+        // overlay just re-renders the same card.
+        _pushOverlayRinging(myRinging.first);
         unawaited(_startRing(myRinging.first));
       } else if (incomingCall != null &&
           activeCall?.id != incomingCall!.id &&
