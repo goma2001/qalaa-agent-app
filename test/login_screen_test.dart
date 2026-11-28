@@ -28,7 +28,7 @@ void main() {
     expect(find.text('تسجيل الدخول'), findsOneWidget);
     expect(find.byType(TextField), findsNWidgets(2));
     expect(find.text('دخول'), findsOneWidget);
-    expect(find.text('الإصدار 1.1.2 • قلعة نت — تطبيق الموظف'),
+    expect(find.text('الإصدار 1.1.3 • قلعة نت — تطبيق الموظف'),
         findsOneWidget);
   });
 }
