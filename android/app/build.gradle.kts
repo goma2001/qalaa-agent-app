@@ -31,6 +31,10 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+        // FCM (v1.2.0): flutter_local_notifications uses java.time APIs —
+        // core library desugaring is REQUIRED (CI run #97 failed without
+        // it: "requires core library desugaring to be enabled").
+        isCoreLibraryDesugaringEnabled = true
     }
 
     kotlinOptions {
@@ -79,6 +83,11 @@ android {
             )
         }
     }
+}
+
+dependencies {
+    // FCM (v1.2.0): desugaring library for flutter_local_notifications.
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }
 
 flutter {
