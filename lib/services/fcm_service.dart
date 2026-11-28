@@ -5,6 +5,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import '../api.dart';
+import 'callkit_service.dart';
 
 /// FCM push (v1.2.0): wakes the app for an incoming call even when it is
 /// fully closed.
@@ -22,15 +23,31 @@ import '../api.dart';
 /// display one, so foreground and background stay on one path.
 
 /// Background message handler: runs in its own isolate when a data message
-/// arrives while the app is killed or backgrounded. Shows a full-screen-
-/// intent incoming-call notification; tapping it opens the app, which then
-/// connects via WS and the snapshot re-ring (v1.1.5) shows the call screen
-/// and rings. Tap-to-open only in this version — NO Accept/Reject actions
-/// on the notification itself.
+/// arrives while the app is killed or backgrounded.
+///
+/// v1.2.3: shows the real incoming-call UI (flutter_callkit_incoming)
+/// instead of the plain notification — full-screen activity + native
+/// ringtone + answer/decline. The plain notification (v1.2.0 path) is
+/// kept only as a fallback when CallKit fails to show. Never crashes
+/// the isolate: a failed push must never kill the ring.
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp();
-  await FcmService.showCallNotification(message.data);
+  final data = message.data;
+  if (data['type'] != 'call:ringing') return;
+  final callId = int.tryParse((data['call_id'] ?? '').toString());
+  var shown = false;
+  if (callId != null) {
+    shown = await CallKitService.showIncomingCall(
+      callId: callId,
+      name: (data['client_name'] ?? '').toString(),
+      phone: (data['client_phone'] ?? '').toString(),
+      department: (data['department'] ?? 'tech').toString(),
+    );
+  }
+  if (!shown) {
+    await FcmService.showCallNotification(data);
+  }
 }
 
 class FcmService {
@@ -47,8 +64,10 @@ class FcmService {
       FlutterLocalNotificationsPlugin();
 
   /// Shows the incoming-call notification for an FCM data message.
-  /// A pure function of [data] — used by the background handler above.
-  /// Tolerant of missing fields (never throws for a malformed payload).
+  /// A pure function of [data] — used by the background handler as the
+  /// FALLBACK when CallKit fails to show (v1.2.3), and the only path in
+  /// v1.2.0. Tolerant of missing fields (never throws for a malformed
+  /// payload).
   static Future<void> showCallNotification(Map<String, dynamic> data) async {
     try {
       if (data['type'] != 'call:ringing') return;
