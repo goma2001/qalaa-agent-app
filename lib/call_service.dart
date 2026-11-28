@@ -120,6 +120,21 @@ class AppState extends ChangeNotifier {
   late final FcmService fcm;
   bool _fcmListening = false;
 
+  // v1.2.1: Android 13+ notification permission state. False = the FCM
+  // background handler's notification is silently dropped, so closed-app
+  // calls never appear. Defaults true until the home screen checks the
+  // real state, so no false warning flashes on a fresh start. The home
+  // screen owns the check (permission_handler) and writes it here.
+  bool notificationsEnabled = true;
+
+  /// Records the notification-permission state (from the home screen's
+  /// permission_handler check) so the warning card can show/hide.
+  void setNotificationsEnabled(bool value) {
+    if (notificationsEnabled == value) return;
+    notificationsEnabled = value;
+    notifyListeners();
+  }
+
   // Floating overlay button (v1.1.5): a castle button over other apps that
   // shows incoming calls instantly, even when the app is closed.
   late final OverlayService overlay;
