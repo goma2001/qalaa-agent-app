@@ -83,7 +83,14 @@ class UpdateService {
   ) async {
     final client = http.Client();
     try {
-      final req = http.Request('GET', Uri.parse(info.apkUrl));
+      // v1.2.1: the server's version.json once carried a RELATIVE apkUrl
+      // ("/static/agent-app.apk") — Uri.parse has no host, so the
+      // download failed instantly and the button looked dead. Resolve
+      // against the base URL so a relative URL works too.
+      final uri = Uri.parse(info.apkUrl);
+      final resolved =
+          uri.hasScheme ? uri : Uri.parse(baseUrl).resolveUri(uri);
+      final req = http.Request('GET', resolved);
       final streamed = await client.send(req).timeout(
         const Duration(seconds: 20),
       );
