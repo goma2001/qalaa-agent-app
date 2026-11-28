@@ -390,3 +390,94 @@ How the server picks who rings (`tryAssignNext` + `setRinging`, server.js):
   still "1.2.0"). It was delivered before the gap was spotted. Fix: the
   same code re-shipped as **1.2.2+12** with the full file set; the push
   script now catches timeouts and retries instead of dying.
+
+## Incoming-call UI via CallKit (v1.2.3) — full screen + ringtone
+
+- Live evidence (2026-11-29 ~01:17): the 1.2.2 closed-app test PARTIALLY
+  worked — the FCM push arrived with the app fully closed («📞 مكالمة
+  واردة — uccucigi — 998668696 • دعم فني») and notifications permission is
+  on. The user's verdict: «بيظهر كا اشعار بس ان يملاء الشاشة لا والمفروض
+  يكون برنين» — it shows only as a banner, does not take over the
+  screen, and there is no ringtone.
+- Root cause (verified in the plugin's native source, not the README):
+  the v1.2.0 background handler posted a flutter_local_notifications
+  notification with fullScreenIntent:true. Android fires a full-screen
+  intent only when the screen is off/locked; while the phone is in use it
+  is a heads-up banner. And the notification carried no sound, so nothing
+  rang. flutter_local_notifications 20.1.0 has no CallStyle support.
+- Fix: `flutter_callkit_incoming` 3.1.6 (latest stable, published
+  2026-09-22). `CallKitService.showIncomingCall` (called from the FCM
+  background handler) shows the incoming call TWICE with the same call
+  id — this is deliberate, because neither native path alone gives
+  full-screen + ringing:
+  1. notification path (`isFullScreen: false`): posts the call
+     notification AND starts the looping native ringtone + vibration
+     (the plugin's sound player runs ONLY from `showIncomingNotification`),
+     registers the call, and sends ACTION_CALL_INCOMING to Flutter;
+  2. full-screen path (`isFullScreen: true`): launches
+     `CallkitIncomingActivity` directly, so the call takes over the
+     screen even while the phone is in use. Same id, so the notification
+     is not duplicated and the activity is not stacked.
+  The direct launch is subject to Android 10+ background-activity-start
+  limits; the app holds SYSTEM_ALERT_WINDOW (granted, for the overlay),
+  which is a BAL exemption — provable only on the real phone (see limits).
+- Ringtone: the app's own `assets/ringtone.wav`, shipped as the raw
+  resource `ringtone_default` (`android/app/src/main/res/raw/`, committed
+  as `.b64` like the icons, restored by `tool/restore_binaries.sh`).
+  The plugin plays a raw resource by that name and falls back to the
+  system default ringtone if it is missing — so foreground (audioplayers)
+  and background (CallKit) ringing are the same sound.
+  `duration` is 600000 ms (10 min): the server rings indefinitely, and
+  the app re-shows the UI on `actionCallTimeout` while the call still
+  rings. No missed-call notification (`missedCallNotification:
+  showNotification: false`) — a timeout is not a missed call here.
+  A re-push for a call shown within 9 minutes is a no-op (the server
+  re-pushes FCM ~every 45 s while a call rings; without this the
+  full-screen activity would restart every 45 s).
+- Fallback: if CallKit fails to show, the background handler falls back
+  to the v1.2.0 plain notification (`FcmService.showCallNotification`).
+  The handler never crashes the isolate.
+- Event mapping (AppState, `FlutterCallkitIncoming.onEvent`, subscribed
+  once in `_afterLogin`):
+  - `actionCallIncoming` → stop the LOCAL ringtone/vibration only
+    (`_stopLocalRingAudio`); incomingCall stays set so the in-app screen
+    is still the fallback.
+  - `actionCallAccept` → `acceptCall(id)` (mic, then POST
+    `/api/calls/:id/accept`) via `_acceptFromCallkit`. If the app was
+    killed, the call is not in state yet: the id is stashed in
+    `_pendingCallkitAccept` and the first snapshot showing it ringing
+    consumes it (`_applySnapshot`). A failed accept dismisses the
+    CallKit UI instead of leaving it up.
+  - `actionCallDecline` → `rejectCall(id)` (or dismiss a stale UI).
+  - `actionCallEnded` → `endActiveCall()` for the active call,
+    `stopRinging()` for the incoming call. Echoes of our own
+    dismissals are ignored via `_callkitDismissedByUs` — the plugin
+    broadcasts ACTION_CALL_ENDED/ACTION_CALL_DECLINE back when WE call
+    `endCall`/`endAllCalls`, and acting on the echo would end the
+    just-accepted call.
+  - `actionCallTimeout` → re-show the UI while the call still rings.
+  - Killed-app accept recovery: after login, `_recoverCallkitAccept`
+    reads `activeCalls()` — the plugin stores accepted calls
+    (`isAccepted`) in its own SharedPreferences; ended/declined/timed-out
+    calls are removed from that store, so no stale accept replays.
+- No double ring: `_startRing` skips the local audioplayers ringtone +
+  vibration when the CallKit UI was shown for the call recently
+  (`CallKitService.wasShownRecently`, a SharedPreferences flag written
+  by the background isolate). Foreground WS ringing is unchanged.
+- `stopRinging()` and `_finishActiveCall()` also dismiss the CallKit UI
+  for their call (guarded); `logout()` clears the pending accept and
+  ends all CallKit calls.
+- Android changes: MainActivity `launchMode` singleTop → singleInstance
+  (plugin README); ProGuard `-keep class
+  com.hiennv.flutter_callkit_incoming.** { *; }`; USE_FULL_SCREEN_INTENT
+  was already declared. `requestFullIntentPermission()` runs once after
+  login — it only opens settings when the permission is off (Android 14+).
+- NOT used: Telecom / the system call UI (needs MANAGE_OWN_CALLS,
+  not declared) and `setCallConnected` (the native accept flow already
+  transitions the ongoing notification). Both are possible future steps,
+  not v1.2.3.
+- Known limits (only provable on the user's phone): the direct
+  full-screen launch under Android's background-activity-start rules;
+  the ringtone actually sounding from the raw resource; the accept
+  tap waking the app into the call screen end-to-end. The sandbox
+  cannot build or run the APK, and CI cannot test the native UI.
