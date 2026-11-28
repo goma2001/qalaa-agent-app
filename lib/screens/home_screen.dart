@@ -96,6 +96,7 @@ class _HomeScreenState extends State<HomeScreen> {
           return Column(
             children: [
               _connectionBar(st),
+              if (st.activeElsewhere.isNotEmpty) _elsewhereCard(st),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                 child: _profileCard(st, user),
@@ -154,6 +155,70 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// A call of mine that is active on another endpoint (web admin):
+  /// show it plainly with an End button, so the agent is never confused
+  /// about where the call is being handled.
+  Widget _elsewhereCard(AppState st) {
+    final c = st.activeElsewhere.first;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      '📞 مكالمة جارية على جهاز آخر',
+                      style:
+                          TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${c.clientName} — ${c.clientPhone} (${c.departmentName})',
+                      style: const TextStyle(
+                          fontSize: 12.5, color: QalaaTheme.muted),
+                    ),
+                    const Text(
+                      'تم الرد عليها من لوحة الويب — يمكنك إنهاؤها من هنا.',
+                      style: TextStyle(
+                          fontSize: 12.5, color: QalaaTheme.muted),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              InkWell(
+                onTap: () => st.endElsewhereCall(c.id),
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: QalaaTheme.red.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: QalaaTheme.red, width: 1.5),
+                  ),
+                  child: const Text(
+                    'إنهاء',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: QalaaTheme.red,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
