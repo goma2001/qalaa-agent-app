@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -16,14 +18,40 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _tab = 0;
   bool _askedNotif = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _askNotifOnce());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // v1.2.1: the user may grant notifications from Settings — re-read
+    // the state when coming back so the warning card hides at once.
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshNotifStatus());
+    }
+  }
+
+  /// Reads the notification-permission state into AppState (no prompt).
+  Future<void> _refreshNotifStatus() async {
+    try {
+      final status = await Permission.notification.status;
+      widget.state.setNotificationsEnabled(
+        status.isGranted || status.isLimited,
+      );
+    } catch (_) {}
   }
 
   Future<void> _askNotifOnce() async {
@@ -34,6 +62,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (status.isDenied) {
         await Permission.notification.request();
       }
+      await _refreshNotifStatus();
     } catch (_) {}
   }
 
@@ -135,6 +164,15 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
                 const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                if (!st.notificationsEnabled) ...[
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: _notificationsCard(st),
+                    ),
+                  ),
+                  const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                ],
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -293,19 +331,22 @@ class _HomeScreenState extends State<HomeScreen> {
                       fontSize: 12.5, color: QalaaTheme.muted),
                 ),
               ],
-            ] else if (st.updateError != null) ...[
-              const SizedBox(height: 6),
-              Text(
-                st.updateError!,
-                style:
-                    const TextStyle(fontSize: 12.5, color: QalaaTheme.red),
-              ),
-            ] else if (!st.checkingUpdate) ...[
+            ] else if (st.updateError == null && !st.checkingUpdate) ...[
               const SizedBox(height: 2),
               const Text(
                 'أنت على أحدث إصدار',
                 style:
                     TextStyle(fontSize: 12.5, color: QalaaTheme.muted),
+              ),
+            ],
+            // v1.2.1: the error used to hide behind the "update available"
+            // branch, so a failed download looked like a dead button.
+            if (st.updateError != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                st.updateError!,
+                style:
+                    const TextStyle(fontSize: 12.5, color: QalaaTheme.red),
               ),
             ],
             const SizedBox(height: 10),
@@ -329,6 +370,42 @@ class _HomeScreenState extends State<HomeScreen> {
                 null,
                 st.checkingUpdate ? null : st.checkForUpdate,
               ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Notifications warning card (v1.2.1): Android 13+ silently drops the
+  /// FCM call notification when the notification permission is off, so a
+  /// closed app never rings — and 1.2.0 showed nothing about it. The card
+  /// only shows while the permission is off; the button opens the app's
+  /// system settings page, and the card hides when coming back granted.
+  Widget _notificationsCard(AppState st) {
+    return Card(
+      color: QalaaTheme.red.withValues(alpha: 0.12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '🔔 الإشعارات متوقفة',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'لن تصلك المكالمات والتطبيق مقفول — فعّل الإشعارات من إعدادات التطبيق.',
+              style: TextStyle(fontSize: 12.5, color: QalaaTheme.muted),
+            ),
+            const SizedBox(height: 10),
+            _updateButton(
+              'فتح إعدادات التطبيق',
+              QalaaTheme.green,
+              () async {
+                await openAppSettings();
+              },
+            ),
           ],
         ),
       ),
