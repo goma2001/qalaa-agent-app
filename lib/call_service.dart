@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_callkit_incoming/entities/entities.dart';
+import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,6 +12,7 @@ import 'package:vibration/vibration.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'api.dart';
+import 'services/callkit_service.dart';
 import 'services/fcm_service.dart';
 import 'services/overlay_service.dart';
 import 'services/update_service.dart';
@@ -119,6 +122,28 @@ class AppState extends ChangeNotifier {
   // logged in (tokens rotate); the server sends a data-only ring message.
   late final FcmService fcm;
   bool _fcmListening = false;
+
+  // Incoming-call UI (v1.2.3, flutter_callkit_incoming): full-screen
+  // activity + native ringtone for FCM pushes while the app is killed
+  // or backgrounded. The main isolate subscribes to its accept/decline/
+  // end/timeout events and routes them into the same accept/reject/end
+  // machinery as the WS ring and the overlay — no duplicated call logic.
+  bool _callkitListening = false;
+  StreamSubscription<CallEvent?>? _callkitSub;
+
+  /// A call the user accepted from the CallKit UI while the app was
+  /// killed: the server still has it 'ringing' until this session POSTs
+  /// the accept. Set from the accept event or from activeCalls() after
+  /// login; consumed by the first snapshot that shows the call ringing.
+  int? _pendingCallkitAccept;
+
+  /// CallKit dismissals we triggered ourselves (endCall/endAllCalls).
+  /// The plugin echoes them back as ACTION_CALL_ENDED events (or
+  /// ACTION_CALL_DECLINE for a call that was never accepted) — the
+  /// event handler must ignore those echoes, or ending one call would
+  /// end the just-accepted one. Ids are unique per call, so a stale
+  /// entry can never match a later call.
+  final Set<int> _callkitDismissedByUs = {};
 
   // v1.2.1: Android 13+ notification permission state. False = the FCM
   // background handler's notification is silently dropped, so closed-app
@@ -454,6 +479,13 @@ class AppState extends ChangeNotifier {
       _fcmListening = true;
       fcm.listen(_handleFcmRing);
     }
+    // CallKit (v1.2.3): accept/decline/end from the full-screen UI, and
+    // recovery of an accept that happened while the app was killed.
+    // requestFullIntentPermission is a no-op when already granted (the
+    // plugin only opens settings when it is off, Android 14+).
+    _listenCallkit();
+    unawaited(_recoverCallkitAccept());
+    unawaited(CallKitService.requestFullIntentPermission());
     unawaited(loadHistory());
     unawaited(loadCurrentVersion());
     unawaited(checkForUpdate());
@@ -480,10 +512,143 @@ class AppState extends ChangeNotifier {
     unawaited(_startRing(call));
   }
 
+  // -- CallKit incoming-call UI (v1.2.3) -----------------------------------
+
+  void _listenCallkit() {
+    if (_callkitListening) return;
+    _callkitListening = true;
+    _callkitSub = FlutterCallkitIncoming.onEvent.listen(_handleCallkitEvent);
+  }
+
+  /// Accept/decline/end/timeout from the full-screen CallKit UI, routed
+  /// into the same machinery as the WS ring and the overlay. Never
+  /// duplicates call-state logic — every branch ends in acceptCall,
+  /// rejectCall, stopRinging or endActiveCall.
+  void _handleCallkitEvent(CallEvent? event) {
+    if (event == null) return;
+    switch (event) {
+      case CallEventActionCallIncoming(:final callKitParams):
+        // The CallKit UI is up (and ringing natively) for this call:
+        // stop our own ringtone/vibration so the call never double-rings.
+        // incomingCall stays set — the in-app screen is still the
+        // fallback if the user opens the app instead of answering there.
+        final id = CallKitService.callIdOf(callKitParams);
+        if (id != null) unawaited(_stopLocalRingAudio(id));
+      case CallEventActionCallAccept(:final callKitParams):
+        final id = CallKitService.callIdOf(callKitParams);
+        if (id == null) return;
+        _pendingCallkitAccept = id;
+        if (incomingCall?.id == id) {
+          _pendingCallkitAccept = null;
+          unawaited(_acceptFromCallkit(id));
+        }
+        // Else the call is not in our state yet (app was killed): the
+        // first snapshot that shows it ringing consumes the pending
+        // accept (see _applySnapshot).
+      case CallEventActionCallDecline(:final callKitParams):
+        final id = CallKitService.callIdOf(callKitParams);
+        if (id == null) return;
+        _pendingCallkitAccept = null;
+        if (incomingCall?.id == id) {
+          unawaited(rejectCall(id));
+        } else {
+          // Stale UI (call already gone here): just dismiss it.
+          unawaited(CallKitService.endCall(id));
+        }
+      case CallEventActionCallEnded(:final callKitParams):
+        final id = CallKitService.callIdOf(callKitParams);
+        if (id == null) return;
+        // Our own dismissal echoed back — never act on it.
+        if (_callkitDismissedByUs.remove(id)) return;
+        _pendingCallkitAccept = null;
+        if (activeCall?.id == id) {
+          unawaited(endActiveCall());
+        } else if (incomingCall?.id == id) {
+          unawaited(stopRinging());
+        }
+      case CallEventActionCallTimeout(:final id):
+        final callId = int.tryParse(id);
+        if (callId == null) return;
+        // The 10-minute CallKit window expired but the server still
+        // rings: re-show the UI while the call is still ringing here.
+        if (incomingCall?.id == callId) {
+          unawaited(CallKitService.showIncomingCall(
+            callId: callId,
+            name: incomingCall!.clientName,
+            phone: incomingCall!.clientPhone,
+            department: incomingCall!.department,
+          ));
+        }
+      default:
+        break;
+    }
+  }
+
+  /// Accepts a call from the CallKit UI through the normal path (mic,
+  /// then POST /api/calls/:id/accept). On failure the server no longer
+  /// has the call ringing (accepted/ended elsewhere) — dismiss the
+  /// CallKit UI instead of leaving it up.
+  Future<void> _acceptFromCallkit(int callId) async {
+    final ok = await acceptCall(callId);
+    if (!ok) {
+      _pendingCallkitAccept = null;
+      await _dismissCallkit(callId);
+    }
+  }
+
+  /// Dismisses the CallKit UI for one call, marking it so the plugin's
+  /// echo event is ignored (see [_callkitDismissedByUs]).
+  Future<void> _dismissCallkit(int callId) async {
+    _callkitDismissedByUs.add(callId);
+    await CallKitService.endCall(callId);
+  }
+
+  /// Recovers a CallKit accept that happened while the app was killed:
+  /// the plugin remembers the accepted call (isAccepted) in its own
+  /// store. Runs once after login; the accept itself waits for the first
+  /// snapshot that shows the call still ringing (see _applySnapshot),
+  /// or runs immediately when the call is already ringing here.
+  Future<void> _recoverCallkitAccept() async {
+    try {
+      final calls = await CallKitService.activeCalls();
+      for (final params in calls) {
+        if (!params.isAccepted) continue;
+        final id = CallKitService.callIdOf(params);
+        if (id == null) continue;
+        _pendingCallkitAccept = id;
+        if (incomingCall?.id == id) {
+          _pendingCallkitAccept = null;
+          unawaited(_acceptFromCallkit(id));
+        }
+        break;
+      }
+    } catch (_) {}
+  }
+
+  /// Stops the local ringtone/vibration for a call whose CallKit UI is
+  /// already ringing natively. Unlike stopRinging() this keeps
+  /// incomingCall set — the in-app screen is still the fallback.
+  Future<void> _stopLocalRingAudio(int callId) async {
+    if (incomingCall?.id != callId || !_ringingNow) return;
+    _vibrateTimer?.cancel();
+    _vibrateTimer = null;
+    try {
+      await _ringPlayer.stop();
+    } catch (_) {}
+  }
+
   Future<void> logout() async {
     _wantSocket = false;
     _stopSocket();
     await stopRinging();
+    _pendingCallkitAccept = null;
+    // CallKit (v1.2.3): dismiss any lingering UI (e.g. the ongoing-call
+    // notification of an active call) and mark its echo as ours so the
+    // event handler never ends a call on logout.
+    if (activeCall?.id != null) {
+      _callkitDismissedByUs.add(activeCall!.id);
+    }
+    unawaited(CallKitService.endAllCalls());
     await overlay.hide();
     await webrtc.dispose();
     // FCM (v1.2.0): clear this device's token on the server so a later
@@ -780,12 +945,28 @@ class AppState extends ChangeNotifier {
         // overlay just re-renders the same card.
         _pushOverlayRinging(myRinging.first);
         unawaited(_startRing(myRinging.first));
+        // CallKit (v1.2.3): the user accepted from the full-screen UI
+        // while the app was killed — the server still has the call
+        // ringing until this session POSTs the accept.
+        final pending = _pendingCallkitAccept;
+        if (pending != null && myRinging.any((c) => c.id == pending)) {
+          _pendingCallkitAccept = null;
+          unawaited(_acceptFromCallkit(pending));
+        }
       } else if (incomingCall != null &&
           activeCall?.id != incomingCall!.id &&
           !ringing.any((c) => c.id == incomingCall!.id)) {
         // The ringing call is gone (accepted/ended elsewhere while the
         // socket was down) — stop a stale ringtone.
         unawaited(stopRinging());
+      }
+      // A pending CallKit accept whose call is ringing nowhere: it was
+      // accepted/ended elsewhere — drop it and dismiss the UI.
+      if (_pendingCallkitAccept != null &&
+          !ringing.any((c) => c.id == _pendingCallkitAccept)) {
+        final gone = _pendingCallkitAccept;
+        _pendingCallkitAccept = null;
+        if (gone != null) unawaited(_dismissCallkit(gone));
       }
     }
     if (a is List) {
@@ -823,20 +1004,30 @@ class AppState extends ChangeNotifier {
     _ringStartedAt = DateTime.now();
     _ringingNow = true;
     _pushOverlayRinging(call);
-    try {
-      await _ringPlayer.setReleaseMode(ReleaseMode.loop);
-      await _ringPlayer.setVolume(1.0);
-      await _ringPlayer.play(AssetSource('ringtone.wav'));
-    } catch (_) {}
-    try {
-      if (await Vibration.hasVibrator()) {
-        _vibrateTimer?.cancel();
-        _vibrateTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) {
+    // CallKit (v1.2.3): if the FCM background handler already showed
+    // the full-screen UI for this call, it is ringing natively — do not
+    // also start the local ringtone/vibration (double ring). The
+    // in-app screen still shows when the user opens the app. When the
+    // CallKit UI appears a moment AFTER this ring starts, its
+    // ACTION_CALL_INCOMING event stops the local audio
+    // (_stopLocalRingAudio).
+    final callkitUp = await CallKitService.wasShownRecently(call.id);
+    if (!callkitUp) {
+      try {
+        await _ringPlayer.setReleaseMode(ReleaseMode.loop);
+        await _ringPlayer.setVolume(1.0);
+        await _ringPlayer.play(AssetSource('ringtone.wav'));
+      } catch (_) {}
+      try {
+        if (await Vibration.hasVibrator()) {
+          _vibrateTimer?.cancel();
+          _vibrateTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) {
+            Vibration.vibrate(duration: 500);
+          });
           Vibration.vibrate(duration: 500);
-        });
-        Vibration.vibrate(duration: 500);
-      }
-    } catch (_) {}
+        }
+      } catch (_) {}
+    }
     // Bring the app to the front (best effort — Android may block
     // background launches; the notification tap is the fallback).
     try {
@@ -850,6 +1041,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> stopRinging() async {
     if (!_ringingNow && incomingCall == null) return;
+    final callId = incomingCall?.id;
     _ringingNow = false;
     incomingCall = null;
     _ringStartedAt = null;
@@ -863,6 +1055,10 @@ class AppState extends ChangeNotifier {
     try {
       await _ringPlayer.stop();
     } catch (_) {}
+    // CallKit (v1.2.3): dismiss the full-screen UI for this call too
+    // (it may be up from the FCM push while the WS ring is the one
+    // being stopped here). Guarded against the plugin's echo event.
+    if (callId != null) unawaited(_dismissCallkit(callId));
     await Foreground.update(_serviceText());
     notifyListeners();
   }
@@ -933,7 +1129,13 @@ class AppState extends ChangeNotifier {
 
   Future<void> _finishActiveCall() async {
     final id = activeCall?.id;
-    if (id != null) _acceptedHere.remove(id);
+    if (id != null) {
+      _acceptedHere.remove(id);
+      // CallKit (v1.2.3): dismiss the plugin's lingering ongoing-call
+      // notification (it appears when the call was accepted from the
+      // full-screen UI). Guarded against the echo event.
+      unawaited(_dismissCallkit(id));
+    }
     activeCall = null;
     await webrtc.dispose();
     _pushOverlayIdle();
@@ -972,6 +1174,7 @@ class AppState extends ChangeNotifier {
     _disposed = true;
     _wantSocket = false;
     _stopSocket();
+    unawaited(_callkitSub?.cancel());
     overlay.dispose();
     _vibrateTimer?.cancel();
     unawaited(_ringPlayer.dispose());
