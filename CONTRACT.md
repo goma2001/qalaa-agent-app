@@ -159,6 +159,17 @@ its ringing call disappears from the snapshot (accepted/ended elsewhere
 while the socket was down). `_startRing` dedupes by call id, so repeated
 snapshots never double-ring.
 
+### Home screen scrolling (v1.1.7)
+The whole home screen is ONE scrollable list (RefreshIndicator +
+CustomScrollView, AlwaysScrollableScrollPhysics): header cards, tabs, and
+the queue/history items are slivers, so on a short screen every card —
+including the overlay card — is reachable by scrolling down. Before this,
+the cards sat in a fixed Column with the queue list in an Expanded below,
+so the lower cards were pushed below the fold with no way to scroll to
+them (the floating-button toggle was unreachable). Pull-to-refresh on the
+whole list refreshes the active tab (queue → refreshMe, history →
+loadHistory).
+
 ### Floating overlay button (v1.1.5)
 A small castle button (flutter_overlay_window 1.x) that stays on screen
 over other apps even when the main app is closed, so an incoming call shows
