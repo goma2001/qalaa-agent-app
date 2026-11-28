@@ -151,6 +151,14 @@ a queue snapshot re-adopts an active call only if this app session accepted
 it (its WebRTC session is the only live one); a call active on another
 endpoint shows on the home screen with an End button instead.
 
+### Snapshot re-ring (v1.1.5)
+A socket drop loses the live `call:ringing` message (WS does not queue).
+On every queue snapshot (`registered` / `queue:update`) the app rings for
+any `ringing` call assigned to this agent, and stops a stale ringtone when
+its ringing call disappears from the snapshot (accepted/ended elsewhere
+while the socket was down). `_startRing` dedupes by call id, so repeated
+snapshots never double-ring.
+
 ### Server → app messages the app handles
 | type | payload | app action |
 |---|---|---|
