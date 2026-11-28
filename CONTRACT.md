@@ -128,6 +128,18 @@ departments this agent serves (plus calls assigned to this agent).
 Bad token: server replies `{ "type": "error", "error": "توكن غير صالح" }` and
 does NOT register the socket (no calls will ever arrive).
 
+### Multi-endpoint (v17.1)
+An agent may be connected from the Android app AND the web admin at the
+same time. The server keeps one socket set per agent: every socket receives
+the agent's events (`call:ringing`, `queue:update`, signals, chat), and
+closing one endpoint does not disturb the other — the call is only
+re-queued / ended when the agent's LAST socket closes. Accepting on one
+endpoint sends `call:accepted` to all of them, so the other stops ringing.
+The app must NEVER open its in-call screen for a call accepted elsewhere:
+a queue snapshot re-adopts an active call only if this app session accepted
+it (its WebRTC session is the only live one); a call active on another
+endpoint shows on the home screen with an End button instead.
+
 ### Server → app messages the app handles
 | type | payload | app action |
 |---|---|---|
