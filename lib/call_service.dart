@@ -549,6 +549,22 @@ class AppState extends ChangeNotifier {
       ringing = r
           .map((e) => CallDto.fromJson(e as Map<String, dynamic>))
           .toList();
+      // Ring from the snapshot (v1.1.5): if my socket dropped and
+      // reconnected while a call was ringing, the live 'call:ringing'
+      // message was lost — the snapshot is the only trace of it. Without
+      // this the phone stays silent ("sometimes no ring") even though the
+      // call is ringing on me. _startRing dedupes by call id, so repeated
+      // snapshots never double-ring.
+      final myRinging = ringing.where((c) => c.agentId == user?.id).toList();
+      if (myRinging.isNotEmpty && activeCall == null) {
+        unawaited(_startRing(myRinging.first));
+      } else if (incomingCall != null &&
+          activeCall?.id != incomingCall!.id &&
+          !ringing.any((c) => c.id == incomingCall!.id)) {
+        // The ringing call is gone (accepted/ended elsewhere while the
+        // socket was down) — stop a stale ringtone.
+        unawaited(stopRinging());
+      }
     }
     if (a is List) {
       final mine = a
