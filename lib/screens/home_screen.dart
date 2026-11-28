@@ -112,6 +112,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: _deptCard(st, user),
               ),
               const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: _updateCard(st),
+              ),
+              const SizedBox(height: 12),
               _tabs(),
               Expanded(
                 child: _tab == 0
@@ -217,6 +222,120 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// In-app update box (v1.1.4): current version, check button, and — when
+  /// a newer build is on the server — the new version with a download &
+  /// install button.
+  Widget _updateCard(AppState st) {
+    final info = st.availableUpdate;
+    final hasUpdate = info != null;
+    return Card(
+      color: hasUpdate ? QalaaTheme.green.withValues(alpha: 0.12) : null,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Text(
+                  '🔄 تحديث التطبيق',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+                ),
+                const Spacer(),
+                if (st.currentVersion != null)
+                  Text(
+                    'الإصدار الحالي: ${st.currentVersion}',
+                    style: const TextStyle(
+                        fontSize: 12.5, color: QalaaTheme.muted),
+                  ),
+              ],
+            ),
+            if (hasUpdate) ...[
+              const SizedBox(height: 6),
+              Text(
+                'يوجد تحديث جديد: ${info.version} (${info.build})',
+                style: const TextStyle(
+                    fontSize: 13.5, fontWeight: FontWeight.w700),
+              ),
+              if (info.notes.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  info.notes,
+                  style: const TextStyle(
+                      fontSize: 12.5, color: QalaaTheme.muted),
+                ),
+              ],
+            ] else if (st.updateError != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                st.updateError!,
+                style:
+                    const TextStyle(fontSize: 12.5, color: QalaaTheme.red),
+              ),
+            ] else if (!st.checkingUpdate) ...[
+              const SizedBox(height: 2),
+              const Text(
+                'أنت على أحدث إصدار',
+                style:
+                    TextStyle(fontSize: 12.5, color: QalaaTheme.muted),
+              ),
+            ],
+            const SizedBox(height: 10),
+            if (st.downloadingUpdate) ...[
+              LinearProgressIndicator(value: st.downloadProgress),
+              const SizedBox(height: 6),
+              Text(
+                'جارٍ تحميل التحديث… ${(st.downloadProgress * 100).round()}%',
+                style: const TextStyle(
+                    fontSize: 12.5, color: QalaaTheme.muted),
+              ),
+            ] else if (hasUpdate)
+              _updateButton(
+                'حدّث الآن',
+                QalaaTheme.green,
+                st.downloadAndInstallUpdate,
+              )
+            else
+              _updateButton(
+                st.checkingUpdate ? 'جارٍ التحقق…' : 'تحقق من التحديث',
+                null,
+                st.checkingUpdate ? null : st.checkForUpdate,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _updateButton(String label, Color? fill, VoidCallback? onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(vertical: 11),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: fill?.withValues(alpha: 0.16) ??
+              QalaaTheme.border.withValues(alpha: 0.35),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: fill ?? QalaaTheme.border,
+            width: 1.5,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w800,
+            color: fill ?? QalaaTheme.text,
           ),
         ),
       ),
