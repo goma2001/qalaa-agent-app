@@ -117,6 +117,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: _updateCard(st),
               ),
               const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: _overlayCard(st),
+              ),
+              const SizedBox(height: 12),
               _tabs(),
               Expanded(
                 child: _tab == 0
@@ -307,6 +312,55 @@ class _HomeScreenState extends State<HomeScreen> {
                 null,
                 st.checkingUpdate ? null : st.checkForUpdate,
               ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Floating overlay button card (v1.1.5): a castle button over other apps
+  /// that shows incoming calls instantly, even when the app is closed.
+  /// Enabling it without the system permission opens the "Display over
+  /// other apps" settings page once.
+  Widget _overlayCard(AppState st) {
+    final on = st.overlayEnabled;
+    final granted = st.overlayPermission;
+    return Card(
+      color: on && granted ? QalaaTheme.green.withValues(alpha: 0.12) : null,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Text(
+                  '🏰 الزر العائم',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+                ),
+                const Spacer(),
+                Switch(
+                  value: on,
+                  onChanged: (v) => st.setOverlayEnabled(v),
+                ),
+              ],
+            ),
+            Text(
+              on
+                  ? (granted
+                      ? 'ظاهر فوق أي تطبيق — أخضر يعني متصل، ولو جت مكالمة هتظهر على طول مع زر قبول ورفض.'
+                      : 'الإذن غير ممنوح — افتح إعدادات "العرض فوق التطبيقات" من زر التفعيل بالأسفل.')
+                  : 'مخفي — فعّله ليظهر فوق أي تطبيق حتى لو قفلت التطبيق.',
+              style: const TextStyle(fontSize: 12.5, color: QalaaTheme.muted),
+            ),
+            if (on && !granted) ...[
+              const SizedBox(height: 10),
+              _updateButton(
+                'منح إذن العرض فوق التطبيقات',
+                QalaaTheme.green,
+                () => st.setOverlayEnabled(true),
+              ),
+            ],
           ],
         ),
       ),
