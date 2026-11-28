@@ -361,6 +361,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 () => st.setOverlayEnabled(true),
               ),
             ],
+            if (on && granted) ...[
+              const SizedBox(height: 10),
+              _updateButton(
+                'جرّب الزرار العائم',
+                null,
+                st.testOverlay,
+              ),
+            ],
           ],
         ),
       ),
