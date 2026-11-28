@@ -12,6 +12,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- In-app update (v1.1.4): install the downloaded APK from the app -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Floating overlay button (v1.1.5): draw over other apps -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <application
         android:label="قلعة نت الموظف"
         android:name="${applicationName}"
@@ -43,6 +46,14 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- Floating overlay button (v1.1.5): shows the incoming-call card
+             over other apps. The service runs the overlay FlutterEngine. -->
+        <service android:name="flutter.overlay.window.flutter_overlay_window.OverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Show a floating button so the agent can see and answer incoming support calls over other apps" />
+        </service>
         <!-- Impeller off: on the paired HONOR 400 Pro the v1.0.0 login screen
              painted only its top half and left the lower half a flat grey
              (#B6B6B6 — the light window background showing through), so the
