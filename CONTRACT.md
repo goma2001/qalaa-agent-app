@@ -61,6 +61,17 @@ Public. Response: `{ "department": "tech", "available": true, "agentsOnline": 1 
 Public. Response: `{ "tech": true, "billing": false }`.
 (Used by the app only as a self-check.)
 
+### In-app update (v1.1.4) — static files, no API
+- `GET /static/agent-app-version.json` (public): `{ "version": "1.1.4", "build": 6,
+  "apkUrl": "https://qalaa.ap-vpn.com/static/agent-app.apk", "notes": "..." }`.
+  The app compares `build` with its own build number; a higher server
+  build means an update is available.
+- `GET /static/agent-app.apk` (public): the latest signed release APK. The app
+  downloads it and opens the system installer (needs the
+  `REQUEST_INSTALL_PACKAGES` permission). Both files live in the server's
+  `public/` dir and are updated by the maintainer on every release — no
+  server restart needed.
+
 ### GET /api/calls/history?limit=100
 Auth required. `limit` 1..200 (default 100). Response: `{ "calls": [<callDTO>, …] }`,
 newest first. The list is NOT paginated (single array, capped by `limit`).
