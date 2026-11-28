@@ -69,12 +69,18 @@ class CallKitService {
   /// Builds the CallKit params for a ringing call. Pure — unit-tested.
   /// [isFullScreen] selects the native path (see the class doc): false
   /// posts the notification (which starts the ringtone), true launches
-  /// the full-screen activity directly.
+  /// the full-screen activity directly. [inquiry] (v1.2.4) is the
+  /// client's inquiry text, carried in `extra['inquiry']` so the
+  /// vendored plugin's full-screen activity can show it as a subtitle
+  /// under the caller name; omitted when empty, so the activity's
+  /// subtitle stays GONE. The server must include it in the FCM payload
+  /// (one-line change in `sendFcmRing` — until then it is simply absent).
   static CallKitParams buildParams({
     required int callId,
     required String name,
     required String phone,
     required String department,
+    String? inquiry,
     bool isFullScreen = false,
   }) {
     return CallKitParams(
@@ -91,11 +97,11 @@ class CallKitService {
       extra: <String, dynamic>{
         'callId': callId,
         'department': department,
+        if (inquiry != null && inquiry.isNotEmpty) 'inquiry': inquiry,
       },
       // No missed-call notification: the server keeps ringing, so a
       // timeout is not a missed call — the UI is re-shown instead.
-      missedCallNotification:
-          const NotificationParams(showNotification: false),
+      missedCallNotification: const NotificationParams(showNotification: false),
       android: AndroidParams(
         isCustomNotification: true,
         isShowLogo: true,
@@ -144,6 +150,7 @@ class CallKitService {
     required String name,
     required String phone,
     required String department,
+    String? inquiry,
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -163,6 +170,7 @@ class CallKitService {
           name: name,
           phone: phone,
           department: department,
+          inquiry: inquiry,
         ),
       );
       // 2) Full-screen path: launches CallkitIncomingActivity directly,
@@ -175,6 +183,7 @@ class CallKitService {
           name: name,
           phone: phone,
           department: department,
+          inquiry: inquiry,
           isFullScreen: true,
         ),
       );
