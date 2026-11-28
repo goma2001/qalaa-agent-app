@@ -72,19 +72,26 @@ class _RootState extends State<_Root> {
   @override
   Widget build(BuildContext context) {
     if (_restoring) {
-      return const Scaffold(
+      return Scaffold(
         body: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('🏰', style: TextStyle(fontSize: 56)),
-              SizedBox(height: 16),
-              Text(
+              ClipOval(
+                child: Image.asset(
+                  'assets/logo.png',
+                  width: 84,
+                  height: 84,
+                  fit: BoxFit.cover,
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Text(
                 'قلعة نت',
                 style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900),
               ),
-              SizedBox(height: 20),
-              CircularProgressIndicator(),
+              const SizedBox(height: 20),
+              const CircularProgressIndicator(),
             ],
           ),
         ),
