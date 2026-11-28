@@ -63,7 +63,7 @@ jobs:
         # No key.properties exists on the runner, so the release build type
         # has signingConfig null (see android/app/build.gradle.kts) and the
         # APK comes out UNSIGNED — it is signed locally afterwards.
-        run: flutter build apk --release
+        run: flutter build apk --release --obfuscate --split-debug-info=build/app/outputs/symbols
 
       - name: Confirm APK is unsigned (expected — signed locally later)
         run: |
