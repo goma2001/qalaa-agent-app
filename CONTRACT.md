@@ -174,6 +174,16 @@ displays. Overlay UI: idle 76×76 bubble (green dot = connected), ringing
 320×216 card (name, phone, department, accept/reject), active 248×76 chip
 (name + End). Home screen has a "الزر العائم" card with the toggle.
 
+v1.1.6 overlay lessons (bubble visible but the call card never popped):
+pushes used to also require `overlay.isShown`, a process-local flag that
+can desync from the bubble's real state — pushes are now gated only on the
+toggle + permission. The ringing state is re-pushed on EVERY queue
+snapshot, because `_startRing` dedupes by call id and a single lost push
+meant the card never appeared. The home card has a "جرّب الزرار العائم"
+button that pushes a fake ringing call (id -1, never sent to the server;
+any tap on it just clears it, auto-clears after 15 s) to prove the channel
+end-to-end on the device.
+
 ### Server → app messages the app handles
 | type | payload | app action |
 |---|---|---|
