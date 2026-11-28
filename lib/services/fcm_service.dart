@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../api.dart';
 import 'callkit_service.dart';
+import 'decline_nonce.dart';
 
 /// FCM push (v1.2.0): wakes the app for an incoming call even when it is
 /// fully closed.
@@ -17,10 +19,12 @@ import 'callkit_service.dart';
 /// the app process even when it is fully killed, so the call gets through.
 ///
 /// The server sends a DATA-ONLY message (no `notification` block):
-/// `{type:'call:ringing', call_id, client_name, client_phone, department}`
-/// with Android priority HIGH, collapse key 'call-' plus the call id,
-/// ttl 86400s. The app shows the notification itself — never let FCM
-/// display one, so foreground and background stay on one path.
+/// `{type:'call:ringing', call_id, client_name, client_phone, department,
+/// inquiry?}` with Android priority HIGH, collapse key 'call-' plus the
+/// call id, ttl 86400s. (`inquiry` is pending a one-line server change
+/// in `sendFcmRing` — until then it is simply absent.) The app shows
+/// the notification itself — never let FCM display one, so foreground
+/// and background stay on one path.
 
 /// Background message handler: runs in its own isolate when a data message
 /// arrives while the app is killed or backgrounded.
@@ -35,6 +39,14 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp();
   final data = message.data;
   if (data['type'] != 'call:ringing') return;
+  // v1.2.4: drain a pending decline nonce FIRST. A decline from the
+  // killed-app CallKit UI writes the nonce (native reporter in the
+  // vendored plugin); the server re-pushes the same call roughly every
+  // 45 s, so this push may be its re-ring — POST the reject and do NOT
+  // re-show the UI for it. Returns true when this push IS the declined
+  // call's re-ring.
+  final declinedCall = await FcmService.drainPendingDecline(data);
+  if (declinedCall) return;
   final callId = int.tryParse((data['call_id'] ?? '').toString());
   var shown = false;
   if (callId != null) {
@@ -43,6 +55,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       name: (data['client_name'] ?? '').toString(),
       phone: (data['client_phone'] ?? '').toString(),
       department: (data['department'] ?? 'tech').toString(),
+      inquiry: (data['inquiry'] as String?),
     );
   }
   if (!shown) {
@@ -75,8 +88,7 @@ class FcmService {
       final name = (data['client_name'] ?? '').toString();
       final phone = (data['client_phone'] ?? '').toString();
       final dept = (data['department'] ?? 'tech').toString();
-      const androidInit =
-          AndroidInitializationSettings('@mipmap/ic_launcher');
+      const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
       await _notifications.initialize(
         settings: const InitializationSettings(android: androidInit),
       );
@@ -88,7 +100,8 @@ class FcmService {
       );
       await _notifications
           .resolvePlatformSpecificImplementation<
-              AndroidFlutterLocalNotificationsPlugin>()
+            AndroidFlutterLocalNotificationsPlugin
+          >()
           ?.createNotificationChannel(channel);
       // The notification id IS the call id: a re-ring (same call) updates
       // the same notification instead of stacking a new one.
@@ -127,9 +140,62 @@ class FcmService {
     try {
       return await _notifications
               .resolvePlatformSpecificImplementation<
-                  AndroidFlutterLocalNotificationsPlugin>()
+                AndroidFlutterLocalNotificationsPlugin
+              >()
               ?.areNotificationsEnabled() ??
           false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Drains a pending decline nonce (v1.2.4) — see [DeclineNonce].
+  /// Returns true when this push is the re-ring of the declined call
+  /// (the caller must NOT re-show the CallKit UI for it). A nonce for
+  /// a DIFFERENT call is also drained opportunistically: its reject is
+  /// posted and the UI for this call shows normally. Never throws; a
+  /// failure keeps the nonce for the next layer (the next re-push, or
+  /// the app-start reconcile).
+  static Future<bool> drainPendingDecline(Map<String, dynamic> data) async {
+    try {
+      final nonceCallId = await DeclineNonce.read();
+      if (nonceCallId == null) return false;
+      final incomingId = (data['call_id'] ?? '').toString();
+      final isReRing = DeclineNonce.isReRingOfDeclinedCall(
+        nonceCallId: nonceCallId,
+        incomingCallId: incomingId,
+      );
+      final posted = await _postRejectForNonce(nonceCallId);
+      if (posted) await DeclineNonce.clear(nonceCallId);
+      return isReRing;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// POSTs the reject for a declined call id from the background
+  /// isolate. Returns true when the outcome is terminal (200, or
+  /// 404/409/403 — the call is already gone or belongs to another
+  /// agent) and false when it must be retried later (no token, no
+  /// network, 5xx). The token comes from flutter_secure_storage,
+  /// which is registered in the FCM background isolate (same as
+  /// flutter_local_notifications in the v1.2.0 handler).
+  static Future<bool> _postRejectForNonce(String callId) async {
+    try {
+      final id = int.tryParse(callId);
+      if (id == null) return true; // Malformed nonce: drop it.
+      const storage = FlutterSecureStorage();
+      final token = await storage.read(key: 'qalaa_token');
+      if (token == null || token.isEmpty) return false;
+      final api = ApiClient()..setToken(token);
+      try {
+        await api.rejectCall(id);
+        return true;
+      } on ApiError catch (e) {
+        return e.statusCode == 404 ||
+            e.statusCode == 409 ||
+            e.statusCode == 403;
+      }
     } catch (_) {
       return false;
     }
