@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'call_service.dart';
 import 'screens/call_screens.dart';
@@ -14,20 +15,6 @@ import 'theme.dart';
 /// the login screen). No permission dialog runs before the first frame.
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  // Diagnostic: in release builds a failing widget is replaced by a plain
-  // grey box (RenderErrorBox) with no message. Show the real exception
-  // on screen instead, so a build error on a real device can be read
-  // from a screenshot (v1.1.0 login form showed the grey box).
-  ErrorWidget.builder = (details) {
-    return Container(
-      color: const Color(0xFF7F1D1D),
-      padding: const EdgeInsets.all(12),
-      child: Text(
-        'خطأ في العرض:\n${details.exception}',
-        style: const TextStyle(color: Colors.white, fontSize: 12),
-      ),
-    );
-  };
   Foreground.init();
   final appState = AppState();
   FlutterForegroundTask.addTaskDataCallback((data) {
@@ -48,7 +35,18 @@ class QalaaAgentApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: QalaaTheme.dark,
       locale: const Locale('ar'),
-      supportedLocales: const [Locale('ar')],
+      // TextField (and other Material widgets) need MaterialLocalizations.
+      // The app is Arabic-first, but the default delegates only support
+      // English — without these, MaterialLocalizations.of(context) is null
+      // and every TextField throws "Null check operator used on a null
+      // value" (v1.1.0/v1.1.1 grey-box bug, found via the v1.1.1
+      // diagnostic screenshot).
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      supportedLocales: const [Locale('ar'), Locale('en')],
       builder: (context, child) {
         // Arabic-first RTL for every screen (no localization delegates
         // needed — all strings in the app are Arabic).
