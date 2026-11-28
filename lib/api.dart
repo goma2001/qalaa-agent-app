@@ -323,6 +323,13 @@ class ApiClient {
     return CallDto.fromJson(d['call'] as Map<String, dynamic>);
   }
 
+  /// POST /api/agents/me/fcm-token — register this device's FCM token so
+  /// ring pushes reach it even when the app is closed (v1.2.0).
+  /// '' clears the stored token (logout).
+  Future<void> registerFcmToken(String token) async {
+    await _post('/api/agents/me/fcm-token', {'fcm_token': token});
+  }
+
   /// GET /api/availability?department=… (self-check).
   Future<bool> departmentAvailable(String department) async {
     final d = await _get('/api/availability?department=$department');
