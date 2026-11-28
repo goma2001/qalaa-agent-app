@@ -356,3 +356,37 @@ How the server picks who rings (`tryAssignNext` + `setRinging`, server.js):
   shows the break, and the agent can return early by tapping «متاح».
   (Found by the contract test: the second call creation returned 403
   `noAgent` while the agent was still in auto-break.)
+
+## Notification permission (v1.2.1) — the 1.2.0 closed-app failure
+
+- Live evidence (2026-11-29 ~00:29): 1.2.0 installed (FCM token registered
+  for agent 6), server sent the FCM ring push for call #42 with NO error
+  logged, and the app rejected the call 34 s later — but only after the
+  user opened the app himself. The push reached the phone; the notification
+  never appeared.
+- Root cause: Android 13+ silently drops a notification when the
+  POST_NOTIFICATIONS permission is off. 1.2.0 asked for it ONCE, on the
+  home screen's first appearance (`permission_handler`, `_askNotifOnce`),
+  and showed NOTHING anywhere when it was off — so the failure was
+  invisible. (Battery optimisation, still unconfirmed for this device, is
+  the other live suspect; it cannot be checked from the server.)
+- Fix: `AppState.notificationsEnabled` (default true until checked) is set
+  from `Permission.notification.status` by the home screen on first
+  appearance and on every app resume; while false, a red warning card
+  («🔔 الإشعارات متوقفة») shows above the overlay card with a button that
+  opens the app's system settings page. `FcmService.areNotificationsEnabled`
+  (flutter_local_notifications) is the cross-check used by tests.
+- Also in 1.2.1: the update card now shows `updateError` even when an
+  update is available (it used to hide behind the hasUpdate branch, so a
+  failed download looked like a dead button), and `UpdateService` resolves
+  a relative `apkUrl` against `baseUrl` (the server's version.json once
+  carried "/static/agent-app.apk", which has no host — fixed server-side
+  to the absolute URL on 2026-11-29, but the app no longer depends on it).
+- **1.2.1 shipping incident (2026-11-29 ~01:03):** the push script crashed
+  on `home_screen.dart` (900 s timeout on an unanswered approval, unhandled
+  `TimeoutExpired`) after only 5 of 9 files landed — so CI run #103 built
+  a PARTIAL 1.2.1 (new `call_service`/`fcm_service`/`update_service`, but
+  the OLD home screen: no warning card, old update-error branch, footer
+  still "1.2.0"). It was delivered before the gap was spotted. Fix: the
+  same code re-shipped as **1.2.2+12** with the full file set; the push
+  script now catches timeouts and retries instead of dying.
