@@ -422,8 +422,11 @@ How the server picks who rings (`tryAssignNext` + `setRinging`, server.js):
   limits; the app holds SYSTEM_ALERT_WINDOW (granted, for the overlay),
   which is a BAL exemption — provable only on the real phone (see limits).
 - Ringtone: the app's own `assets/ringtone.wav`, shipped as the raw
-  resource `ringtone_default` (`android/app/src/main/res/raw/`, committed
-  as `.b64` like the icons, restored by `tool/restore_binaries.sh`).
+  resource `ringtone_default` (`android/app/src/main/res/raw/` as
+  `ringtone_default.mp3` — 48 kbps mono re-encode of the same 8 s sound;
+  the wav's 470 KB base64 exceeded the GitHub CLI's single-argument
+  limit, so only the mp3 is committed, as `.b64` like the icons,
+  restored by `tool/restore_binaries.sh`).
   The plugin plays a raw resource by that name and falls back to the
   system default ringtone if it is missing — so foreground (audioplayers)
   and background (CallKit) ringing are the same sound.
