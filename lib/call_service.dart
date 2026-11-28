@@ -10,6 +10,7 @@ import 'package:vibration/vibration.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'api.dart';
+import 'services/fcm_service.dart';
 import 'services/overlay_service.dart';
 import 'services/update_service.dart';
 import 'webrtc_service.dart';
@@ -94,6 +95,7 @@ enum SocketState { disconnected, connecting, connected }
 class AppState extends ChangeNotifier {
   AppState({ApiClient? api}) : _api = api ?? ApiClient() {
     overlay = OverlayService(onMessage: _handleOverlayMessage);
+    fcm = FcmService(_api);
     webrtc = WebRtcService(
       onSignalSend: (data) {
         final callId = activeCall?.id;
@@ -111,6 +113,12 @@ class AppState extends ChangeNotifier {
   final ApiClient _api;
   final _storage = const FlutterSecureStorage();
   late final WebRtcService webrtc;
+
+  // FCM push (v1.2.0): wakes the app for a call even when fully closed.
+  // The token is registered after login and on every app start while
+  // logged in (tokens rotate); the server sends a data-only ring message.
+  late final FcmService fcm;
+  bool _fcmListening = false;
 
   // Floating overlay button (v1.1.5): a castle button over other apps that
   // shows incoming calls instantly, even when the app is closed.
@@ -423,10 +431,38 @@ class AppState extends ChangeNotifier {
     await Foreground.start(_serviceText());
     _wantSocket = true;
     connectSocket();
+    // FCM (v1.2.0): register this device's token and listen for foreground
+    // ring messages. Background/killed messages go through the top-level
+    // handler (fcm_service.dart) and show a notification instead.
+    unawaited(fcm.register());
+    if (!_fcmListening) {
+      _fcmListening = true;
+      fcm.listen(_handleFcmRing);
+    }
     unawaited(loadHistory());
     unawaited(loadCurrentVersion());
     unawaited(checkForUpdate());
     unawaited(_initOverlay());
+  }
+
+  /// A `call:ringing` FCM data message arrived while the app is in the
+  /// foreground. Route it into the SAME ring path as the WS messages —
+  /// `_startRing` dedupes by call id, so the WS ring arriving a moment
+  /// later never double-rings. A re-ring push (same call id) is also
+  /// deduped. Tolerant of missing fields: unknown name/phone just shows
+  /// blank until the WS snapshot fills in the real call.
+  void _handleFcmRing(Map<String, dynamic> data) {
+    final callId = int.tryParse((data['call_id'] ?? '').toString());
+    if (callId == null || activeCall != null) return;
+    final call = CallDto(
+      id: callId,
+      clientName: (data['client_name'] ?? '').toString(),
+      clientPhone: (data['client_phone'] ?? '').toString(),
+      department: (data['department'] ?? 'tech').toString(),
+      status: 'ringing',
+      agentId: user?.id,
+    );
+    unawaited(_startRing(call));
   }
 
   Future<void> logout() async {
@@ -435,6 +471,10 @@ class AppState extends ChangeNotifier {
     await stopRinging();
     await overlay.hide();
     await webrtc.dispose();
+    // FCM (v1.2.0): clear this device's token on the server so a later
+    // login on the same device does not keep pushing to the old agent.
+    // Runs before the local token is cleared (it needs the auth header).
+    unawaited(fcm.unregister());
     try {
       await _api.logout().timeout(const Duration(seconds: 5));
     } catch (_) {}
