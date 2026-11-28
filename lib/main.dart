@@ -14,6 +14,20 @@ import 'theme.dart';
 /// the login screen). No permission dialog runs before the first frame.
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Diagnostic: in release builds a failing widget is replaced by a plain
+  // grey box (RenderErrorBox) with no message. Show the real exception
+  // on screen instead, so a build error on a real device can be read
+  // from a screenshot (v1.1.0 login form showed the grey box).
+  ErrorWidget.builder = (details) {
+    return Container(
+      color: const Color(0xFF7F1D1D),
+      padding: const EdgeInsets.all(12),
+      child: Text(
+        'خطأ في العرض:\n${details.exception}',
+        style: const TextStyle(color: Colors.white, fontSize: 12),
+      ),
+    );
+  };
   Foreground.init();
   final appState = AppState();
   FlutterForegroundTask.addTaskDataCallback((data) {
