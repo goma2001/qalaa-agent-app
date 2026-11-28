@@ -1,7 +1,7 @@
 name: agent
 description: "Qalaa Net — agent app for receiving support calls"
 publish_to: 'none'
-version: 1.2.3+13
+version: 1.2.4+14
 
 environment:
   sdk: ^3.9.2
@@ -29,7 +29,12 @@ dependencies:
   firebase_core: ^5.1.0
   firebase_messaging: ^17.0.1
   flutter_local_notifications: ^20.1.0
-  flutter_callkit_incoming: ^3.1.6
+  # Vendored fork of flutter_callkit_incoming 3.1.6 (see
+  # plugins/flutter_callkit_incoming/VENDORED.md): the killed-app decline
+  # is reported to the server from the native receiver, and the CallKit
+  # full-screen activity shows the client's inquiry as a subtitle.
+  flutter_callkit_incoming:
+    path: plugins/flutter_callkit_incoming
 
 dev_dependencies:
   flutter_test:
