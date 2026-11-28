@@ -32,11 +32,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// stops on every terminal path (accept/decline/end/timeout all run
 /// through `clearIncomingNotification` -> sound player `stop()`).
 /// * The ringtone is the app's own `assets/ringtone.wav`, shipped as a
-///   raw resource `ringtone_default` (see
-///   `android/app/src/main/res/raw/`); the plugin plays a raw resource
-///   by that name, and falls back to the system default ringtone if the
-///   resource is missing. One sound for foreground (audioplayers) and
-///   background (CallKit) ringing.
+///   raw resource `ringtone_default` (`android/app/src/main/res/raw/`
+///   as `ringtone_default.mp3`, 48 kbps mono — the 470 KB base64 of the
+///   wav exceeded the GitHub CLI's single-argument limit, so the raw
+///   resource is the mp3 re-encode of the same 8 s sound). The plugin
+///   plays a raw resource by that name, and falls back to the system
+///   default ringtone if the resource is missing. One sound for
+///   foreground (audioplayers) and background (CallKit) ringing.
 /// * The plugin keeps its calls in its own SharedPreferences
 ///   (`ACTIVE_CALLS`, with `isAccepted`), so a call the user accepted
 ///   from the CallKit UI while the app was killed is still there after
