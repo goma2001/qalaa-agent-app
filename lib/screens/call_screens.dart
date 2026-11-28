@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../api.dart';
 import '../call_service.dart';
 import '../theme.dart';
 
@@ -60,149 +61,248 @@ class _IncomingCallScreenState extends State<IncomingCallScreen>
                   horizontal: 24,
                   vertical: 16,
                 ),
-                child: Column(
-                  children: [
-                    const SizedBox(height: 24),
-                    const Text(
-                      '📞 مكالمة واردة',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800,
-                        color: QalaaTheme.muted,
-                      ),
-                    ),
-                    Text(
-                      'يرن منذ ${formatDuration(st.ringElapsed.inSeconds)}',
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: QalaaTheme.muted,
-                      ),
-                    ),
-                    const SizedBox(height: 32),
-                    ScaleTransition(
-                      scale: Tween<double>(begin: 1, end: 1.08).animate(
-                        CurvedAnimation(parent: _pulse, curve: Curves.easeInOut),
-                      ),
-                      child: avatarCircle(call.clientName, size: 120, fontSize: 52),
-                    ),
-                    const SizedBox(height: 20),
-                    Text(
-                      call.clientName,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 28,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      call.clientPhone,
-                      textDirection: TextDirection.ltr,
-                      style: const TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        color: QalaaTheme.text,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        deptBadge(call.department),
-                        if (call.vip) ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: QalaaTheme.gold.withValues(alpha: 0.16),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: QalaaTheme.gold.withValues(alpha: 0.4),
+                // Scrollable when the content (inquiry + customer card)
+                // is taller than the screen; the Spacer still pins the
+                // buttons to the bottom when it fits (v1.2.4).
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    return SingleChildScrollView(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: constraints.maxHeight,
+                        ),
+                        child: IntrinsicHeight(
+                          child: Column(
+                            children: [
+                              const SizedBox(height: 24),
+                              const Text(
+                                '📞 مكالمة واردة',
+                                style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w800,
+                                  color: QalaaTheme.muted,
+                                ),
                               ),
-                            ),
-                            child: const Text(
-                              '⭐ عميل VIP',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w800,
-                                color: QalaaTheme.gold,
+                              Text(
+                                'يرن منذ ${formatDuration(st.ringElapsed.inSeconds)}',
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  color: QalaaTheme.muted,
+                                ),
                               ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    if (call.inquiry != null) ...[
-                      const SizedBox(height: 16),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: QalaaTheme.bg2,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: QalaaTheme.border),
-                        ),
-                        child: Text(
-                          '💬 ${call.inquiry!}',
-                          style: const TextStyle(
-                            fontSize: 14.5,
-                            color: QalaaTheme.text,
-                          ),
-                        ),
-                      ),
-                    ],
-                    const Spacer(),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _roundButton(
-                            icon: Icons.call_end,
-                            label: 'رفض',
-                            color: QalaaTheme.red,
-                            onPressed: st.accepting
-                                ? null
-                                : () => st.rejectCall(call.id),
-                          ),
-                        ),
-                        const SizedBox(width: 24),
-                        Expanded(
-                          child: _roundButton(
-                            icon: Icons.call,
-                            label: 'قبول',
-                            color: QalaaTheme.green,
-                            onPressed: st.accepting
-                                ? null
-                                : () async {
-                                    final ok = await st.acceptCall(call.id);
-                                    if (!ok && context.mounted) {
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            st.error ?? 'تعذر قبول المكالمة',
+                              const SizedBox(height: 32),
+                              ScaleTransition(
+                                scale: Tween<double>(begin: 1, end: 1.08)
+                                    .animate(
+                                      CurvedAnimation(
+                                        parent: _pulse,
+                                        curve: Curves.easeInOut,
+                                      ),
+                                    ),
+                                child: avatarCircle(
+                                  call.clientName,
+                                  size: 120,
+                                  fontSize: 52,
+                                ),
+                              ),
+                              const SizedBox(height: 20),
+                              Text(
+                                call.clientName,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 28,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                call.clientPhone,
+                                textDirection: TextDirection.ltr,
+                                style: const TextStyle(
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w700,
+                                  color: QalaaTheme.text,
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  deptBadge(call.department),
+                                  if (call.vip) ...[
+                                    const SizedBox(width: 8),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: QalaaTheme.gold.withValues(
+                                          alpha: 0.16,
+                                        ),
+                                        borderRadius: BorderRadius.circular(
+                                          999,
+                                        ),
+                                        border: Border.all(
+                                          color: QalaaTheme.gold.withValues(
+                                            alpha: 0.4,
                                           ),
                                         ),
-                                      );
-                                    }
-                                  },
+                                      ),
+                                      child: const Text(
+                                        '⭐ عميل VIP',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w800,
+                                          color: QalaaTheme.gold,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              if (call.inquiry != null) ...[
+                                const SizedBox(height: 16),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    color: QalaaTheme.bg2,
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: QalaaTheme.border,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    '💬 ${call.inquiry!}',
+                                    style: const TextStyle(
+                                      fontSize: 14.5,
+                                      color: QalaaTheme.text,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              if (call.hasCustomer) ...[
+                                const SizedBox(height: 16),
+                                _customerCard(call),
+                              ],
+                              const Spacer(),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _roundButton(
+                                      icon: Icons.call_end,
+                                      label: 'رفض',
+                                      color: QalaaTheme.red,
+                                      onPressed: st.accepting
+                                          ? null
+                                          : () => st.rejectCall(call.id),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 24),
+                                  Expanded(
+                                    child: _roundButton(
+                                      icon: Icons.call,
+                                      label: 'قبول',
+                                      color: QalaaTheme.green,
+                                      onPressed: st.accepting
+                                          ? null
+                                          : () async {
+                                              final ok = await st.acceptCall(
+                                                call.id,
+                                              );
+                                              if (!ok && context.mounted) {
+                                                ScaffoldMessenger.of(
+                                                  context,
+                                                ).showSnackBar(
+                                                  SnackBar(
+                                                    content: Text(
+                                                      st.error ??
+                                                          'تعذر قبول المكالمة',
+                                                    ),
+                                                  ),
+                                                );
+                                              }
+                                            },
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 16),
+                              const Text(
+                                'القبول يفتح المايك ويبدأ المكالمة الصوتية.',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: QalaaTheme.muted,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      'القبول يفتح المايك ويبدأ المكالمة الصوتية.',
-                      style: TextStyle(fontSize: 12.5, color: QalaaTheme.muted),
-                    ),
-                  ],
+                      ),
+                    );
+                  },
                 ),
               );
             },
           ),
         ),
+      ),
+    );
+  }
+
+  /// Compact customer-data card (v1.2.4): the registered customer's
+  /// record from the sheet, under the inquiry box. Hidden entirely
+  /// when there is no customer record ([CallDto.hasCustomer]).
+  /// Missing values show "—".
+  Widget _customerCard(CallDto call) {
+    String v(String? s) => (s == null || s.isEmpty) ? '—' : s;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: QalaaTheme.bg2,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: QalaaTheme.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '👤 بيانات العميل',
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 8),
+          _cardRow('الاسم المسجل', v(call.customerName)),
+          _cardRow('المديونية', formatMoney(call.customerBalance)),
+          _cardRow('الباقة', v(call.customerPackage)),
+          _cardRow('السيرفر', v(call.customerServer)),
+          _cardRow('الحالة', v(call.customerStatus)),
+          _cardRow('البيان', v(call.customerStatement)),
+        ],
+      ),
+    );
+  }
+
+  Widget _cardRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(fontSize: 13, color: QalaaTheme.muted),
+          ),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.left,
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -398,10 +498,7 @@ class _CallScreenState extends State<CallScreen> {
                     const Text(
                       'المكالمة مسجلة لضمان جودة الخدمة — تُحفظ 7 أيام فقط.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: QalaaTheme.muted,
-                      ),
+                      style: TextStyle(fontSize: 12, color: QalaaTheme.muted),
                     ),
                   ],
                 ),
