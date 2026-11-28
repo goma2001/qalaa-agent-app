@@ -100,6 +100,22 @@ class FcmService {
     }
   }
 
+  /// v1.2.1: current system state (no prompt): false when the user denied
+  /// the permission or switched notifications off in Settings. The home
+  /// screen uses this to show the warning card — without it a denied
+  /// permission fails silently forever (the 1.2.0 closed-app test).
+  static Future<bool> areNotificationsEnabled() async {
+    try {
+      return await _notifications
+              .resolvePlatformSpecificImplementation<
+                  AndroidFlutterLocalNotificationsPlugin>()
+              ?.areNotificationsEnabled() ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Sends this device's FCM token to the server (after login, and on
   /// every app start while logged in — tokens rotate). Silent on failure:
   /// the WS ring still works without a token.
