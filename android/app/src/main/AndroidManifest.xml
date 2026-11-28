@@ -41,6 +41,14 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- Impeller off: on the paired HONOR 400 Pro the v1.0.0 login screen
+             painted only its top half and left the lower half a flat grey
+             (#B6B6B6 — the light window background showing through), so the
+             username/password fields never appeared. Skia is the proven
+             renderer for this app; revisit only with a live device test. -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="false" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and
