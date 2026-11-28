@@ -1,0 +1,76 @@
+{
+  "project_info": {
+    "project_number": "751220810772",
+    "project_id": "tazkiri-514503",
+    "storage_bucket": "tazkiri-514503.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:751220810772:android:ea7e04e79b83f5f4597301",
+        "android_client_info": {
+          "package_name": "com.qalaa.agent"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBeH4OXOD__iCAmbUKbMTAQyKFLTJRAFvA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:751220810772:android:d328e3ed6dec966d597301",
+        "android_client_info": {
+          "package_name": "com.reminder.activator"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBeH4OXOD__iCAmbUKbMTAQyKFLTJRAFvA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:751220810772:android:dff7eab41b73b198597301",
+        "android_client_info": {
+          "package_name": "com.reminder.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "751220810772-e6c3h8j8ks9mh0m0m2rcba129car6qag.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.reminder.app",
+            "certificate_hash": "d912ab6c3369961c7549bd8733971c3de839b127"
+          }
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBeH4OXOD__iCAmbUKbMTAQyKFLTJRAFvA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
