@@ -13,6 +13,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'api.dart';
 import 'services/callkit_service.dart';
+import 'services/decline_nonce.dart';
 import 'services/fcm_service.dart';
 import 'services/overlay_service.dart';
 import 'services/update_service.dart';
@@ -136,6 +137,12 @@ class AppState extends ChangeNotifier {
   /// the accept. Set from the accept event or from activeCalls() after
   /// login; consumed by the first snapshot that shows the call ringing.
   int? _pendingCallkitAccept;
+
+  /// v1.2.4: a decline from the killed-app CallKit UI writes a nonce
+  /// (native reporter in the vendored plugin). The first snapshot after
+  /// login reconciles it against the server's ringing list — see
+  /// [_reconcilePendingDecline]. Runs once per login.
+  bool _declineReconciled = false;
 
   /// CallKit dismissals we triggered ourselves (endCall/endAllCalls).
   /// The plugin echoes them back as ACTION_CALL_ENDED events (or
@@ -288,27 +295,38 @@ class AppState extends ChangeNotifier {
     // silently skipped while the bubble stays visible. Pushing when no
     // overlay is up is harmless (the plugin call just fails, caught).
     if (!overlayEnabled || !overlayPermission) return;
-    unawaited(overlay.push(OverlayMessage.status(
-        connected: socketState == SocketState.connected)));
+    unawaited(
+      overlay.push(
+        OverlayMessage.status(connected: socketState == SocketState.connected),
+      ),
+    );
   }
 
   void _pushOverlayRinging(CallDto call) {
     if (!overlayEnabled || !overlayPermission) return;
-    unawaited(overlay.push(OverlayMessage.ringing(
-      callId: call.id,
-      name: call.clientName,
-      phone: call.clientPhone,
-      dept: call.department,
-    )));
+    unawaited(
+      overlay.push(
+        OverlayMessage.ringing(
+          callId: call.id,
+          name: call.clientName,
+          phone: call.clientPhone,
+          dept: call.department,
+        ),
+      ),
+    );
   }
 
   void _pushOverlayActive(CallDto call) {
     if (!overlayEnabled || !overlayPermission) return;
-    unawaited(overlay.push(OverlayMessage.active(
-      callId: call.id,
-      name: call.clientName,
-      phone: call.clientPhone,
-    )));
+    unawaited(
+      overlay.push(
+        OverlayMessage.active(
+          callId: call.id,
+          name: call.clientName,
+          phone: call.clientPhone,
+        ),
+      ),
+    );
   }
 
   void _pushOverlayIdle() {
@@ -326,14 +344,16 @@ class AppState extends ChangeNotifier {
   void testOverlay() {
     if (!overlayEnabled || !overlayPermission) return;
     _overlayTestActive = true;
-    _pushOverlayRinging(CallDto(
-      id: -1,
-      clientName: 'مكالمة تجريبية',
-      clientPhone: '+966500000001',
-      department: activeDept,
-      status: 'ringing',
-      agentId: user?.id,
-    ));
+    _pushOverlayRinging(
+      CallDto(
+        id: -1,
+        clientName: 'مكالمة تجريبية',
+        clientPhone: '+966500000001',
+        department: activeDept,
+        status: 'ringing',
+        agentId: user?.id,
+      ),
+    );
     _overlayTestTimer?.cancel();
     _overlayTestTimer = Timer(const Duration(seconds: 15), () {
       if (_overlayTestActive) {
@@ -423,9 +443,9 @@ class AppState extends ChangeNotifier {
   Future<bool> restoreSession() async {
     String? token;
     try {
-      token = await _storage.read(key: 'qalaa_token').timeout(
-            const Duration(seconds: 5),
-          );
+      token = await _storage
+          .read(key: 'qalaa_token')
+          .timeout(const Duration(seconds: 5));
     } catch (_) {
       token = null;
     }
@@ -467,6 +487,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _afterLogin() async {
+    _declineReconciled = false;
     await _loadActiveDept();
     await Foreground.start(_serviceText());
     _wantSocket = true;
@@ -508,6 +529,7 @@ class AppState extends ChangeNotifier {
       department: (data['department'] ?? 'tech').toString(),
       status: 'ringing',
       agentId: user?.id,
+      inquiry: (data['inquiry'] as String?),
     );
     unawaited(_startRing(call));
   }
@@ -542,17 +564,25 @@ class AppState extends ChangeNotifier {
           _pendingCallkitAccept = null;
           unawaited(_acceptFromCallkit(id));
         }
-        // Else the call is not in our state yet (app was killed): the
-        // first snapshot that shows it ringing consumes the pending
-        // accept (see _applySnapshot).
+      // Else the call is not in our state yet (app was killed): the
+      // first snapshot that shows it ringing consumes the pending
+      // accept (see _applySnapshot).
       case CallEventActionCallDecline(:final callKitParams):
         final id = CallKitService.callIdOf(callKitParams);
         if (id == null) return;
         _pendingCallkitAccept = null;
         if (incomingCall?.id == id) {
           unawaited(rejectCall(id));
+        } else if (_callkitDismissedByUs.remove(id)) {
+          // Our own dismissal echoed back — nothing to do.
         } else {
-          // Stale UI (call already gone here): just dismiss it.
+          // The app is alive but has no local state for this call (the
+          // FCM handler showed the UI before the WS snapshot arrived).
+          // The native receiver already tried to POST the reject; try
+          // again from here in case that POST failed (e.g. its token
+          // read failed), then dismiss the UI. A second POST after a
+          // successful native one just gets 409, which is success.
+          unawaited(_postRejectQuiet(id));
           unawaited(CallKitService.endCall(id));
         }
       case CallEventActionCallEnded(:final callKitParams):
@@ -572,12 +602,15 @@ class AppState extends ChangeNotifier {
         // The 10-minute CallKit window expired but the server still
         // rings: re-show the UI while the call is still ringing here.
         if (incomingCall?.id == callId) {
-          unawaited(CallKitService.showIncomingCall(
-            callId: callId,
-            name: incomingCall!.clientName,
-            phone: incomingCall!.clientPhone,
-            department: incomingCall!.department,
-          ));
+          unawaited(
+            CallKitService.showIncomingCall(
+              callId: callId,
+              name: incomingCall!.clientName,
+              phone: incomingCall!.clientPhone,
+              department: incomingCall!.department,
+              inquiry: incomingCall!.inquiry,
+            ),
+          );
         }
       default:
         break;
@@ -625,7 +658,48 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Stops the local ringtone/vibration for a call whose CallKit UI is
+  /// Reconciles a pending decline nonce (v1.2.4): the safety net for a
+  /// decline from the killed-app CallKit UI when the native POST failed.
+  /// Runs once per login, on the first snapshot. See [DeclineNonce]
+  /// for why the nonce — not the plugin's silence — gates the reject.
+  Future<void> _reconcilePendingDecline() async {
+    try {
+      await consumePendingDecline(
+        ringingCallIds: ringing.map((c) => c.id.toString()).toSet(),
+        readPluginCallIds: () async {
+          final calls = await CallKitService.activeCalls();
+          return calls
+              .map((p) => CallKitService.callIdOf(p))
+              .whereType<int>()
+              .map((id) => id.toString())
+              .toSet();
+        },
+        postReject: (callId) async {
+          final id = int.tryParse(callId);
+          if (id == null) return true; // Malformed nonce: drop it.
+          return _postRejectQuiet(id);
+        },
+      );
+    } catch (_) {}
+  }
+
+  /// POSTs a reject and reports whether the outcome is terminal.
+  /// True: 200 (rejected), or 404/409 (call already gone) or 403
+  /// (the call was re-assigned to another agent — our decline must
+  /// not kill their ring). False: no network, 5xx, or another
+  /// transient failure — the caller keeps the nonce for a retry.
+  /// Used by the decline reconcile and the CallKit DECLINE event.
+  Future<bool> _postRejectQuiet(int callId) async {
+    try {
+      await _api.rejectCall(callId);
+      return true;
+    } on ApiError catch (e) {
+      return e.statusCode == 404 || e.statusCode == 409 || e.statusCode == 403;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// already ringing natively. Unlike stopRinging() this keeps
   /// incomingCall set — the in-app screen is still the fallback.
   Future<void> _stopLocalRingAudio(int callId) async {
@@ -642,6 +716,7 @@ class AppState extends ChangeNotifier {
     _stopSocket();
     await stopRinging();
     _pendingCallkitAccept = null;
+    _declineReconciled = false;
     // CallKit (v1.2.3): dismiss any lingering UI (e.g. the ongoing-call
     // notification of an active call) and mark its echo as ours so the
     // event handler never ends a call on logout.
@@ -757,9 +832,7 @@ class AppState extends ChangeNotifier {
     socketState = SocketState.connecting;
     notifyListeners();
     try {
-      final channel = WebSocketChannel.connect(
-        Uri.parse('$kWsUrl/ws'),
-      );
+      final channel = WebSocketChannel.connect(Uri.parse('$kWsUrl/ws'));
       _channel = channel;
       channel.stream.listen(
         _onWsMessage,
@@ -767,11 +840,9 @@ class AppState extends ChangeNotifier {
         onDone: _scheduleReconnect,
         cancelOnError: true,
       );
-      channel.sink.add(jsonEncode({
-        'type': 'register',
-        'role': 'agent',
-        'token': _token,
-      }));
+      channel.sink.add(
+        jsonEncode({'type': 'register', 'role': 'agent', 'token': _token}),
+      );
       socketState = SocketState.connected;
       _pingTimer?.cancel();
       _pingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
@@ -968,6 +1039,17 @@ class AppState extends ChangeNotifier {
         _pendingCallkitAccept = null;
         if (gone != null) unawaited(_dismissCallkit(gone));
       }
+      // v1.2.4: decline reconcile (once per login, on the first
+      // snapshot with a ringing list). A decline from the killed-app
+      // CallKit UI writes a nonce; if the server still shows that
+      // call ringing for me and the plugin no longer holds it, POST
+      // the reject. The nonce — not the plugin's silence — is the
+      // evidence of a decline, so a legitimate ring that simply has
+      // not reached the plugin yet is never rejected.
+      if (!_declineReconciled && user != null) {
+        _declineReconciled = true;
+        unawaited(_reconcilePendingDecline());
+      }
     }
     if (a is List) {
       final mine = a
@@ -976,15 +1058,17 @@ class AppState extends ChangeNotifier {
           .toList();
       // My calls active on another endpoint (accepted on the web admin):
       // home-screen banner only, never the in-call screen.
-      activeElsewhere =
-          mine.where((c) => !_acceptedHere.contains(c.id)).toList();
+      activeElsewhere = mine
+          .where((c) => !_acceptedHere.contains(c.id))
+          .toList();
       // Re-adopt an active call only if THIS app session accepted it, e.g.
       // after a socket reconnect — the peer connection is still alive in
       // this isolate then. Adopting a call accepted elsewhere would open
       // a call screen with no audio.
       if (mine.isNotEmpty && activeCall == null && incomingCall == null) {
-        final adopted =
-            mine.where((c) => _acceptedHere.contains(c.id)).toList();
+        final adopted = mine
+            .where((c) => _acceptedHere.contains(c.id))
+            .toList();
         if (adopted.isNotEmpty) activeCall = adopted.first;
       }
     }
@@ -1021,7 +1105,9 @@ class AppState extends ChangeNotifier {
       try {
         if (await Vibration.hasVibrator()) {
           _vibrateTimer?.cancel();
-          _vibrateTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) {
+          _vibrateTimer = Timer.periodic(const Duration(milliseconds: 1500), (
+            _,
+          ) {
             Vibration.vibrate(duration: 500);
           });
           Vibration.vibrate(duration: 500);
@@ -1107,7 +1193,13 @@ class AppState extends ChangeNotifier {
     try {
       await _api.rejectCall(callId);
     } on ApiError catch (e) {
-      error = e.message;
+      // v1.2.4: the native receiver may have already POSTed this
+      // reject (killed-app decline) — 409 means "already rejected",
+      // 404 the call is gone, 403 it belongs to another agent now.
+      // None of those is an error to show the user.
+      if (e.statusCode != 404 && e.statusCode != 409 && e.statusCode != 403) {
+        error = e.message;
+      }
     }
     unawaited(loadHistory());
     notifyListeners();
