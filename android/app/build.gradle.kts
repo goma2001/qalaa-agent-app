@@ -64,9 +64,17 @@ android {
             } else {
                 null
             }
-            // R8 is on by default for release; keep the launcher activity.
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // R8 shrinks + obfuscates the Android/Java side (v1.1.6):
+            // class/method names in the APK are mangled, so the app can't
+            // be decompiled into readable code. The launcher activity and
+            // the plugin services are declared in AndroidManifest.xml and
+            // kept by R8's manifest rules plus proguard-rules.pro.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 }
