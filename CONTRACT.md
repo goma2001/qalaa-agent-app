@@ -159,6 +159,21 @@ its ringing call disappears from the snapshot (accepted/ended elsewhere
 while the socket was down). `_startRing` dedupes by call id, so repeated
 snapshots never double-ring.
 
+### Floating overlay button (v1.1.5)
+A small castle button (flutter_overlay_window 1.x) that stays on screen
+over other apps even when the main app is closed, so an incoming call shows
+instantly. Needs the system `SYSTEM_ALERT_WINDOW` ("Display over other
+apps") permission — granted once from the home-screen toggle, never asked
+automatically at login. The overlay runs in its own FlutterEngine
+(`overlayMain` in main.dart), holds NO token and NO call logic: the main
+app pushes state (`status` / `ringing` / `active` / `idle`) and the overlay
+sends back taps (`open` / `accept` / `reject` / `end` + call id) as small
+JSON messages over `shareData` / `overlayListener`. Accept/reject/end are
+executed by the main isolate (REST + WebRTC there); the overlay only
+displays. Overlay UI: idle 76×76 bubble (green dot = connected), ringing
+320×216 card (name, phone, department, accept/reject), active 248×76 chip
+(name + End). Home screen has a "الزر العائم" card with the toggle.
+
 ### Server → app messages the app handles
 | type | payload | app action |
 |---|---|---|
