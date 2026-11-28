@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
@@ -7,6 +9,7 @@ import 'overlay_main.dart';
 import 'screens/call_screens.dart';
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
+import 'services/fcm_service.dart';
 import 'theme.dart';
 
 /// Qalaa Net — agent app (Android).
@@ -14,8 +17,13 @@ import 'theme.dart';
 /// Startup is intentionally light: the first frame renders immediately and
 /// the saved session is restored afterwards (5 s timeout, falls back to
 /// the login screen). No permission dialog runs before the first frame.
-void main() {
+/// Firebase init is local config only (google-services.json) and fast.
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp();
+  // FCM (v1.2.0): data messages arriving while the app is killed or
+  // backgrounded are handled in a background isolate (see fcm_service.dart).
+  FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
   Foreground.init();
   final appState = AppState();
   FlutterForegroundTask.addTaskDataCallback((data) {
