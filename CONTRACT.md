@@ -484,3 +484,119 @@ How the server picks who rings (`tryAssignNext` + `setRinging`, server.js):
   the ringtone actually sounding from the raw resource; the accept
   tap waking the app into the call screen end-to-end. The sandbox
   cannot build or run the APK, and CI cannot test the native UI.
+
+## Killed-app decline + client-data card (v1.2.4)
+
+- Root cause (verified in flutter_callkit_incoming 3.1.6 native source,
+  not guessed): declining from the CallKit UI while the app is fully
+  killed NEVER reaches the server. The decline PendingIntent is an
+  EXPLICIT broadcast to the plugin's own CallkitIncomingBroadcastReceiver;
+  on decline it calls `driveTelecomConnection` -> `CallkitConnection.
+  markDeclined` -> `finishWithCause(REJECTED)`, then `sendEventFlutter(
+  DECLINE)` — which goes nowhere because no Flutter engine is running —
+  and `removeCall` deletes the call from the plugin store. The server
+  keeps the call 'ringing' indefinitely and the client keeps waiting.
+  The open-app reject path already worked (rejectCall -> POST
+  /api/calls/:id/reject -> server broadcasts call:rejected + sendToClient).
+- Why the plugin's own recovery cannot help here:
+  - `CallkitConnection.triggerDeclineRecovery` (persist a nonce, then
+    start MainActivity while the call is still RINGING, relying on the
+    Android 14+ BAL PHONE_CALL exemption) is dead code: it is only
+    called from `markDeclined`, and `markDeclined` is NEVER reached in
+    this app because there is no Telecom connection — MANAGE_OWN_CALLS
+    is not granted, so `driveTelecomConnection` returns early when
+    `CallkitConnection.find(parsed.id)` is null. Patching markDeclined
+    alone would do nothing.
+  - The plugin's background-Dart route (`onBackgroundMessage` +
+    `CallkitBackgroundExecutor`) is effectively dead in 3.1.6:
+    `CallkitBackgroundExecutor.start` creates a bare FlutterEngine
+    with NO plugin registration (no GeneratedPluginRegistrant call
+    anywhere in the plugin), so the dispatcher's `getBackgroundHandler`
+    invoke would throw MissingPluginException and the user handler
+    never runs.
+- Chosen route: the plugin is VENDORED (plugins/flutter_callkit_incoming,
+  path dependency; see its VENDORED.md) and the DECLINE branch of
+  CallkitIncomingBroadcastReceiver — the single choke point for BOTH
+  decline surfaces (notification button AND full-screen activity; the
+  activity's onDeclineClick sends a DECLINE broadcast to the receiver)
+  — now calls the new `QalaaDeclineReporter` first (see that file's doc
+  comment for the full reasoning):
+  1. Write a decline nonce to SharedPreferences
+     (`FlutterSharedPreferences`, keys
+     `flutter.qalaa_pending_decline_nonce` / `..._at` — the same file
+     the Dart shared_preferences plugin reads, so both the FCM
+     background isolate and the main isolate can consume it without a
+     MethodChannel, which cannot serve the background isolate).
+  2. POST `POST /api/calls/:id/reject` on a background thread while
+     holding the receiver alive with `goAsync()` (4 s connect + 4 s
+     read timeouts, inside the ~10 s goAsync window). The auth token is
+     read through flutter_secure_storage 9.2.4's own `read("qalaa_token")`
+     via reflection — deliberate: the app stores the token with v9's
+     default options, where `encryptedSharedPreferences` is OFF, so the
+     token is a Base64 AES blob decrypted by the plugin's own storage
+     cipher; calling its `read()` reuses the exact decryption instead of
+     reimplementing (and drifting from) its crypto. Coupling: if the app
+     upgrades flutter_secure_storage to v10, re-verify the lookup — a
+     failure here is SAFE (null token -> nonce stays -> Dart fallbacks).
+  3. Terminal HTTP codes clear the nonce: 2xx, 404/409 (call already
+     gone), 403 (the call was re-assigned to another agent — the
+     decline must not kill their ring). Anything else keeps it.
+- Dart fallbacks (the nonce is the fallback record):
+  - FCM background handler (`fcm_service.dart`, `drainPendingDecline`):
+    drains the nonce FIRST on any ring push. If the push is the
+    re-ring of the declined call (same id — the server re-pushes
+    roughly every 45 s), it POSTs the reject and does NOT re-show the
+    CallKit UI. A nonce for a different call is also drained
+    opportunistically. Latency is bounded by the server's ~45 s
+    re-push. The POST uses flutter_secure_storage in the FCM isolate
+    (registered there, same as flutter_local_notifications in v1.2.0).
+  - App-start reconcile (`call_service.dart`, `_reconcilePendingDecline`,
+    once per login on the first snapshot with a ringing list): POSTs
+    the reject for the nonce's call when the server still shows it
+    ringing for me AND the plugin no longer holds it (see
+    `DeclineNonce.shouldReconcile` — unit-tested). The nonce is the
+    POSITIVE evidence of a decline: a call the server shows ringing
+    but the plugin does not hold is NOT, on its own, a decline — a
+    foreground WS ring never enters the plugin store, and a snapshot
+    can arrive before the FCM re-push re-adds the call. Rejecting on
+    that signal alone would kill calls the agent never declined.
+  - When the app is ALIVE, the DECLINE event also POSTs the reject
+    from the main isolate (second chance if the native POST failed),
+    and `rejectCall` treats 409 as success (the native POST and the
+    Dart POST can both land; the second gets 409) instead of flashing
+    an error. Echoes of our own dismissals are ignored via
+    `_callkitDismissedByUs` (the DECLINE branch now also checks it).
+- Client-data card:
+  - `CallDto` now parses the full `customer` object from callDTO
+    (server customerDTO: name, package, balance, ip, broadcast_device,
+    status, statement, server_name, username; the call-level `vip`
+    already reflects the customer VIP). `hasCustomer` is true when any
+    customer field is present.
+  - In-app IncomingCallScreen: a compact card under the inquiry box —
+    registered name, balance (formatMoney), package, server, status,
+    statement; "—" for missing values; hidden entirely when there is
+    no customer record. The screen is now scroll-safe
+    (SingleChildScrollView + ConstrainedBox + IntrinsicHeight) so the
+    card + a long inquiry cannot overflow a short screen.
+  - CallKit full-screen: the vendored activity shows the inquiry as a
+    subtitle (`tvSubtitle` under tvNameCaller, GONE when empty), fed by
+    `extra['inquiry']` (`CallKitService.buildParams`/`showIncomingCall`
+    gain an optional `inquiry` param; the timeout re-show passes it
+    too). The server must include `inquiry` in the FCM data payload —
+    ONE-LINE change in `sendFcmRing` (`inquiry: call.inquiry || ''`) —
+    NOT yet deployed; until then the subtitle simply stays hidden.
+    The phone-number field was NOT repurposed for the inquiry.
+- Vendoring notes: the plugin's 28 PNG drawables are committed as
+  `.b64` text (restored by tool/restore_binaries.sh in CI, like the
+  ringtone) and kept as PNGs locally. The vendored pubspec stays at
+  3.1.6. If the plugin or flutter_secure_storage is upgraded, re-apply
+  and re-verify the patches (see plugins/flutter_callkit_incoming/
+  VENDORED.md).
+- What still needs a real-device test (cannot be proven in the sandbox
+  or CI): the killed-app decline end-to-end (decline from the CallKit
+  UI with the app fully closed -> the client must see the rejection
+  within seconds, not after ~45 s); the CallKit subtitle rendering
+  with a real inquiry (needs the server one-liner deployed first);
+  the native token read on the user's HONOR (reflection into
+  flutter_secure_storage 9.2.4); the FCM re-push drain when the native
+  POST fails (airplane-mode test).
