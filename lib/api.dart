@@ -144,6 +144,13 @@ class CallDto {
     this.vip = false,
     this.customerName,
     this.customerBalance,
+    this.customerPackage,
+    this.customerServer,
+    this.customerStatus,
+    this.customerStatement,
+    this.customerIp,
+    this.customerBroadcastDevice,
+    this.customerUsername,
     this.ratingStars,
   });
 
@@ -166,6 +173,16 @@ class CallDto {
       vip: j['vip'] == true,
       customerName: customer?['name'] as String?,
       customerBalance: (customer?['balance'] as num?)?.toDouble(),
+      // Full customer record (v1.2.4): the server's customerDTO
+      // returns these for a registered caller; all are optional and
+      // empty strings when the sheet has no value for the field.
+      customerPackage: customer?['package'] as String?,
+      customerServer: customer?['server_name'] as String?,
+      customerStatus: customer?['status'] as String?,
+      customerStatement: customer?['statement'] as String?,
+      customerIp: customer?['ip'] as String?,
+      customerBroadcastDevice: customer?['broadcast_device'] as String?,
+      customerUsername: customer?['username'] as String?,
       ratingStars: (rating?['stars'] as num?)?.toInt(),
     );
   }
@@ -183,7 +200,33 @@ class CallDto {
   final bool vip;
   final String? customerName;
   final double? customerBalance;
+  final String? customerPackage;
+  final String? customerServer;
+  final String? customerStatus;
+  final String? customerStatement;
+  final String? customerIp;
+  final String? customerBroadcastDevice;
+  final String? customerUsername;
   final int? ratingStars;
+
+  /// True when the call carries a registered-customer record (any
+  /// customer field present and non-empty). The incoming-call screen
+  /// shows the customer card only then.
+  bool get hasCustomer {
+    for (final v in [
+      customerName,
+      customerPackage,
+      customerServer,
+      customerStatus,
+      customerStatement,
+      customerIp,
+      customerBroadcastDevice,
+      customerUsername,
+    ]) {
+      if (v != null && v.isNotEmpty) return true;
+    }
+    return customerBalance != null;
+  }
 
   String get departmentName => deptLabel(department);
 
@@ -204,10 +247,9 @@ class ApiClient {
   void setToken(String? token) => _token = token;
 
   Map<String, String> get _headers => {
-        'Content-Type': 'application/json',
-        if (_token != null && _token!.isNotEmpty)
-          'Authorization': 'Bearer $_token',
-      };
+    'Content-Type': 'application/json',
+    if (_token != null && _token!.isNotEmpty) 'Authorization': 'Bearer $_token',
+  };
 
   dynamic _decode(http.Response r) {
     dynamic body;
@@ -226,10 +268,7 @@ class ApiClient {
   }
 
   Future<Map<String, dynamic>> _get(String path) async {
-    final r = await _http.get(
-      Uri.parse('$kBaseUrl$path'),
-      headers: _headers,
-    );
+    final r = await _http.get(Uri.parse('$kBaseUrl$path'), headers: _headers);
     return _decode(r) as Map<String, dynamic>;
   }
 
