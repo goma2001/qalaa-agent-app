@@ -111,6 +111,13 @@ class AppState extends ChangeNotifier {
           'data': data,
         });
       },
+      // v1.2.6: ICE state → visible on the call screen + a log line, so
+      // a call that never connects is diagnosable instead of silent.
+      onIceConnectionState: (state) {
+        iceStateText = iceConnectionStateLabel(state);
+        debugPrint('[webrtc] ice: $state');
+        notifyListeners();
+      },
     );
   }
 
@@ -166,6 +173,15 @@ class AppState extends ChangeNotifier {
     notificationsEnabled = value;
     notifyListeners();
   }
+
+  // v1.2.6: ICE connection state of the active call, as shown on the
+  // call screen ('جارٍ الاتصال…' / 'متصل' / 'تعذّر الاتصال'). Null when
+  // there is no active call yet.
+  String? iceStateText;
+
+  /// True while the accepted call is still waiting for the client's
+  /// offer (v1.2.6) — the app keeps asking for it until it arrives.
+  bool get needsOffer => activeCall != null && !webrtc.hasRemoteDescription;
 
   // Floating overlay button (v1.1.5): a castle button over other apps that
   // shows incoming calls instantly, even when the app is closed.
@@ -910,6 +926,12 @@ class AppState extends ChangeNotifier {
     switch (type) {
       case 'registered':
         _applySnapshot(msg);
+        // v1.2.6: reconnected mid-call — the client offer or our answer
+        // may have died in the drop. Re-send the answer + candidates;
+        // the server also flushes any held offer on re-register.
+        if (activeCall != null && _acceptedHere.contains(activeCall!.id)) {
+          webrtc.resendAnswer();
+        }
         break;
       case 'queue:update':
         _applySnapshot(msg);
@@ -1154,6 +1176,40 @@ class AppState extends ChangeNotifier {
     return DateTime.now().difference(_ringStartedAt!);
   }
 
+  // v1.2.6: while the accepted call has no remote description (the
+  // client's offer never arrived — the socket dropped during accept),
+  // ask the client for the offer again every 5 s, up to 4 times. The
+  // client's own retry loop keeps the offer flowing after that.
+  Timer? _needOfferTimer;
+  int _needOfferAttempts = 0;
+  void _startNeedOfferWatch(int callId) {
+    _stopNeedOfferWatch();
+    _needOfferAttempts = 0;
+    _needOfferTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (activeCall?.id != callId || webrtc.hasRemoteDescription) {
+        _stopNeedOfferWatch();
+        return;
+      }
+      _needOfferAttempts++;
+      if (_needOfferAttempts > 4) {
+        _stopNeedOfferWatch();
+        return;
+      }
+      _sendWs({
+        'type': 'signal',
+        'callId': callId,
+        'to': 'client',
+        'data': {'needOffer': true},
+      });
+    });
+  }
+
+  void _stopNeedOfferWatch() {
+    _needOfferTimer?.cancel();
+    _needOfferTimer = null;
+    _needOfferAttempts = 0;
+  }
+
   // -- call actions --------------------------------------------------------
 
   /// Accept the ringing call. Mic is acquired BEFORE the POST, exactly
@@ -1175,6 +1231,8 @@ class AppState extends ChangeNotifier {
       await stopRinging();
       activeCall = call;
       _acceptedHere.add(call.id);
+      iceStateText = null;
+      _startNeedOfferWatch(call.id);
       accepting = false;
       _pushOverlayActive(call);
       notifyListeners();
@@ -1220,6 +1278,8 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _finishActiveCall() async {
+    _stopNeedOfferWatch();
+    iceStateText = null;
     final id = activeCall?.id;
     if (id != null) {
       _acceptedHere.remove(id);
@@ -1265,6 +1325,7 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _wantSocket = false;
+    _stopNeedOfferWatch();
     _stopSocket();
     unawaited(_callkitSub?.cancel());
     overlay.dispose();
