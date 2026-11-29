@@ -632,3 +632,66 @@ How the server picks who rings (`tryAssignNext` + `setRinging`, server.js):
 - What still needs a real-device test (cannot be proven in the
   sandbox or CI): button visibility on the user's HONOR screen with
   a real incoming call (the screenshot is the ground truth).
+
+## WebRTC audio survives a WS drop (v1.2.6)
+
+- Root cause (user's 2026-11-29 report + live logs): accepting a call
+  from the app gave NO audio either way. The mic is fine (prepare
+  succeeded — call #50 accept POST went through 04:14:10 UTC). The
+  cause: WebRTC signaling is ONE-SHOT over the WebSocket with no queue
+  and no retry on any side — the client (public/call.js startPeer)
+  sends the offer ONCE when the call becomes 'active' (guarded by
+  `if (pc) return`, never re-sent); the server's sendToAgent silently
+  returns if the agent has no socket and silently skips non-OPEN
+  sockets — no log, no error to the sender; the app's _sendWs drops
+  silently when _channel is null. The app's WS is proven unstable
+  (drops/reconnects every ~30-60s), and Nginx shows the app socket
+  reconnecting twice right after call #50 (04:14:24 and 04:14:34) —
+  the offer most likely died in a socket drop during the call, so the
+  peer connection never formed and no media flowed either way. The
+  user ended the silent call after 13 seconds.
+- Client (public/call.js): the created offer is kept (lastOffer) and
+  re-sent every 5 s while the call is active and pc.remoteDescription
+  is still null (same offer; no second peer connection); gathered ICE
+  candidates are kept (sentCandidates) and re-sent with each retry.
+  A `{needOffer:true}` signal from the agent re-sends the offer
+  immediately (or creates it if the peer was never started). Once an
+  answer arrives (remoteDescription set) the retry stops; a repeated
+  answer is never applied twice. The timer is cleared whenever the
+  peer closes (closePeer / closePeerKeepPoll).
+- App (lib/webrtc_service.dart + lib/call_service.dart): the last
+  answer and every local candidate sent are kept; after accept, if no
+  remote description has arrived within ~5 s the app sends
+  `{type:'signal', to:'client', data:{needOffer:true}}`, retrying up
+  to 4 times while the call is active and unanswered
+  (AppState.needsOffer). On WS reconnect during an active call
+  ('registered' → activeCall accepted here), the app re-sends the
+  answer + candidates (WebRtcService.resendAnswer). ICE connection
+  state is reported: WebRtcService.onIceConnectionState feeds
+  AppState.iceStateText (iceConnectionStateLabel: 'جارٍ الاتصال…' /
+  'متصل' / 'انقطع الاتصال — جارٍ إعادة المحاولة…' / 'تعذّر الاتصال')
+  shown under the timer on CallScreen, plus a `[webrtc] ice: …`
+  debugPrint line — so the next failure is visible instead of silent
+  dead air. CallKit/overlay paths untouched.
+- Server (server.js): the latest client offer per active call is held
+  in an in-memory map (pendingOffers, callId → {offer, at}; pruned
+  after 10 min, dropped when the call leaves 'active'). On agent
+  re-register the held offer is flushed to the agent (flushPendingOffers).
+  Dropped signals are now logged: `[signal] offer held for agent …`
+  (offer stored for re-register), `[signal] dropped: agent … has no
+  socket, call …` (candidate/answer with no socket),
+  `[signal] dropped: client has no socket, call …`. WS ring path and
+  accept/reject/end handlers untouched. No DB migration.
+- Tests: test/webrtc_retry_test.dart (fake peer connection + media
+  stream via the service's injectable factories: offer → one answer
+  stored, resendAnswer re-sends answer + candidates, ICE state
+  forwarded, dispose clears; iceConnectionStateLabel for every state;
+  AppState.needsOffer guard; CallScreen shows the ICE label) and
+  tests/v126-signal-retry-test.js (against a local server: offer sent
+  with no agent socket is held, then flushed on re-register, and
+  flushed again on a second re-register — the offer is kept, not
+  consumed).
+- What still needs a real-device test (cannot be proven in the sandbox
+  or CI): real two-way audio on the user's HONOR with the app, after a
+  WS drop during the call; and the ICE label actually changing to
+  'متصل' on a live call.
