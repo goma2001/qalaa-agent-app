@@ -437,6 +437,23 @@ class _CallScreenState extends State<CallScreen> {
                               fontWeight: FontWeight.w700,
                             ),
                           ),
+                          // v1.2.6: حالة اتصال الصوت (ICE) — تظهر للموظف
+                          // إن كان الصوت يتصل فعلًا أم عالقًا بلا صوت.
+                          if (st.iceStateText != null) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              st.iceStateText!,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: st.iceStateText == 'متصل'
+                                    ? QalaaTheme.green
+                                    : (st.iceStateText!.startsWith('تعذّر')
+                                        ? Colors.red
+                                        : QalaaTheme.muted),
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
                           if (call.inquiry != null) ...[
                             const SizedBox(height: 20),
                             Container(
