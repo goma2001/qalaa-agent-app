@@ -600,3 +600,35 @@ How the server picks who rings (`tryAssignNext` + `setRinging`, server.js):
   the native token read on the user's HONOR (reflection into
   flutter_secure_storage 9.2.4); the FCM re-push drain when the native
   POST fails (airplane-mode test).
+
+## Fixed bottom bars for the call screens (v1.2.5)
+
+- Root cause (user's 2026-11-29 screenshot): on the in-app
+  IncomingCallScreen the green Accept and red Reject buttons were cut
+  off at the bottom edge — only their top halves visible, the قبول/رفض
+  labels half-cut, scrolling needed to reach them. The v1.2.4
+  scroll-with-Spacer layout (`SingleChildScrollView` +
+  `ConstrainedBox(minHeight)` + `IntrinsicHeight` + `Spacer`) was
+  supposed to pin the buttons to the bottom, but the tall content
+  (header + 120px avatar + name + phone + badge + customer card)
+  still pushed them below the fold on the HONOR 400 Pro. The
+  customer card itself rendered correctly — layout only, card
+  content untouched.
+- Fix (lib/screens/call_screens.dart): both call screens now use a
+  `Column` with an `Expanded` + `SingleChildScrollView` content area
+  and a FIXED bottom bar outside the scroll view. Only the content
+  scrolls; the buttons are always fully visible on first paint at
+  any screen height. IncomingCallScreen: Accept/Reject row + hint in
+  the fixed bar. CallScreen had the same latent bug (fixed Column +
+  Spacer overflows and cuts the End button whenever a long inquiry
+  is present) — fixed the same way: mute/speaker toggles + End
+  button + recording note in the fixed bar. Tightening: avatar
+  120 -> 96, header/top gaps reduced; card content unchanged.
+- Regression test: test/incoming_call_screen_test.dart pumps both
+  screens on a 360x640 surface with a long inquiry + full customer
+  card and asserts the buttons are fully inside the viewport,
+  hittable without scrolling, and NOT inside any Scrollable.
+  (No pumpAndSettle: the pulsing avatar animation repeats forever.)
+- What still needs a real-device test (cannot be proven in the
+  sandbox or CI): button visibility on the user's HONOR screen with
+  a real incoming call (the screenshot is the ground truth).
