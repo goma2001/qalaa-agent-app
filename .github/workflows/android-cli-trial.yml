@@ -1,0 +1,215 @@
+# Android CLI trial — emulator smoke test for the Qalaa agent app (Flutter)
+#
+# Purpose: answer ONE question — can Google's Android CLI (preview, 0.7)
+# build/run this Flutter app on an emulator in GitHub Actions CI and prove
+# it actually renders its first screen, instead of the phone being the only
+# check? The release workflow (build-apk.yml) is NOT touched by this file
+# and no app code is changed. This workflow is manual-only (workflow_dispatch)
+# so it never runs on push and never publishes anything.
+#
+# What it does:
+#   1. Installs Android CLI (official Linux installer, docs below).
+#   2. Boots a medium_phone emulator headless with KVM (ubuntu-latest).
+#   3. Builds a DEBUG APK only — flutter build apk --debug, no signing.
+#   4. Deploys + launches it with `android run --apks=<debug apk>`.
+#   5. Polls `android layout` until the login screen strings appear
+#      (تسجيل الدخول + اسم المستخدم) or 180 s elapse.
+#   6. Captures an annotated screenshot + the full layout tree and uploads
+#      them as the `android-cli-trial-evidence` artifact, PASS or FAIL.
+#
+# Android CLI docs used (all commands below are documented there;
+# https://developer.android.com/tools/agents/android-cli/commands, updated
+# 2026-12-02):
+#   install : curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash
+#   info    : android info                       (SDK location, environment)
+#   emulator: android emulator create            (default medium_phone profile)
+#             android emulator start --cold --headless medium_phone
+#             android emulator stop [device]
+#   run     : android run --apks=<apk>           (deploy + launch main activity)
+#   screen  : android screen capture --annotate --output=<png>
+#   layout  : android layout --pretty --full --output=<json>
+#   init    : NOT used — it only installs the android-cli skill into agent
+#             skill directories; there is no agent harness in CI.
+#
+# Flutter-vs-CLI split (Android CLI is native-Android-first): the build stays
+# `flutter build apk` and the CLI covers emulator + install + launch +
+# screen/layout inspection. `android run` has a --debug flag, but the docs say
+# it WAITS for a debugger to attach, so it is deliberately NOT used here.
+#
+# Known trial risks (see the run log if it goes red):
+#   - Android CLI is in preview (0.7); commands/flags may change.
+#   - `android emulator create` picks the system image for the profile
+#     itself (no API-level flag is documented); the first run downloads
+#     that image, which can take several minutes.
+#   - The local install path is not stated in the docs; this workflow adds
+#     $HOME/.local/bin to PATH and verifies `android` resolves, failing
+#     loudly with a search if it landed elsewhere.
+#   - Flutter's UI reaches `android layout` through the semantics tree, so
+#     the login strings are checked with a JSON parser (handles \uXXXX
+#     escaping), not plain grep.
+
+name: Android CLI trial — emulator smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  emulator-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Enable KVM (hardware acceleration for the emulator)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          if [ -e /dev/kvm ]; then
+            echo "KVM available: $(ls -l /dev/kvm)"
+          else
+            echo "::warning::/dev/kvm is missing — the emulator will run without hardware acceleration and be very slow"
+          fi
+
+      - name: Set up Flutter 3.35.7
+        # Same version + channel as the release workflow (build-apk.yml).
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+          channel: stable
+
+      - name: Restore binary files (committed as base64 text)
+        # Same as build-apk.yml: gradle-wrapper.jar, launcher icons and
+        # assets/ringtone.wav are stored as *.b64; the build fails without them.
+        run: |
+          bash tool/restore_binaries.sh
+          chmod +x android/gradlew
+
+      - name: Resolve Android SDK path
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -d "$ANDROID_HOME" ]; then
+            echo "ANDROID_CLI_SDK=$ANDROID_HOME" >> "$GITHUB_ENV"
+          elif [ -d /usr/local/lib/android/sdk ]; then
+            echo "ANDROID_CLI_SDK=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+          else
+            echo "::error::No Android SDK found (ANDROID_HOME is unset and there is no SDK at /usr/local/lib/android/sdk)"
+            exit 1
+          fi
+          echo "Using SDK: $ANDROID_CLI_SDK"
+
+      - name: Install Android CLI
+        run: |
+          curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          ls -la "$HOME/.local/bin" || true
+          command -v android || { echo "::error::'android' is not on PATH after install"; find "$HOME" -maxdepth 4 -name android -type f 2>/dev/null | head -5; exit 1; }
+          android --version
+          android info
+
+      - name: Create emulator (medium_phone)
+        # First run may download the profile's system image — allow 30 min.
+        timeout-minutes: 30
+        run: |
+          android --sdk="$ANDROID_CLI_SDK" emulator create
+          android --sdk="$ANDROID_CLI_SDK" emulator list
+
+      - name: Start emulator (headless, cold boot)
+        # `android emulator start` blocks until boot completes and the
+        # device is ready for adb/CLI commands.
+        timeout-minutes: 20
+        run: android --sdk="$ANDROID_CLI_SDK" emulator start --cold --headless medium_phone
+
+      - name: Build debug APK (no signing — trial only)
+        timeout-minutes: 15
+        run: |
+          flutter pub get
+          flutter build apk --debug
+          ls -lh build/app/outputs/flutter-apk/app-debug.apk
+
+      - name: Deploy and launch on emulator
+        # `android run --apks=...` deploys the APK and launches the app's
+        # default main activity (single LAUNCHER activity: .MainActivity).
+        run: android --sdk="$ANDROID_CLI_SDK" run --apks=build/app/outputs/flutter-apk/app-debug.apk
+
+      - name: Wait for login screen (first frame)
+        # The app's first frame is a splash (logo + قلعة نت + spinner) while
+        # the session restores (≤5 s), then the login screen on a fresh
+        # emulator (no saved session). Poll the layout tree for the login
+        # strings; a JSON parser is used so \uXXXX-escaped text still matches.
+        timeout-minutes: 5
+        run: |
+          mkdir -p trial-evidence
+          LOGIN_OK=0
+          for i in $(seq 1 18); do
+            rm -f trial-evidence/layout-poll.json
+            if android --sdk="$ANDROID_CLI_SDK" layout --pretty --flat --output=trial-evidence/layout-poll.json >/dev/null 2>&1; then
+              if python3 -c "import json,sys; d=json.load(open('trial-evidence/layout-poll.json')); s=json.dumps(d, ensure_ascii=False); sys.exit(0 if ('تسجيل الدخول' in s and 'اسم المستخدم' in s) else 1)"; then
+                echo "Login screen visible after ~$((i * 10))s of waiting"
+                LOGIN_OK=1
+                break
+              fi
+            fi
+            echo "Attempt $i/18: login screen not visible yet — waiting 10s…"
+            sleep 10
+          done
+          if [ "$LOGIN_OK" = "1" ]; then
+            echo "PASS: first frame rendered, login screen reached" | tee trial-evidence/first-frame.txt
+          else
+            echo "FAIL: login screen did not appear within 180s" | tee trial-evidence/first-frame.txt
+            exit 1
+          fi
+
+      - name: Capture screen + layout tree
+        # Always runs so a failure still leaves the evidence of what the
+        # screen actually showed (e.g. a grey screen / no first frame).
+        if: always()
+        run: |
+          mkdir -p trial-evidence
+          android --sdk="$ANDROID_CLI_SDK" screen capture --annotate --output=trial-evidence/login-annotated.png || echo "::warning::annotated capture failed"
+          android --sdk="$ANDROID_CLI_SDK" screen capture --output=trial-evidence/login.png || echo "::warning::plain capture failed"
+          android --sdk="$ANDROID_CLI_SDK" layout --pretty --full --output=trial-evidence/layout.json || echo "::warning::layout dump failed"
+          ls -lh trial-evidence/
+
+      - name: Verdict — did the login screen render?
+        if: always()
+        run: |
+          if python3 -c "import json,sys; d=json.load(open('trial-evidence/layout.json')); s=json.dumps(d, ensure_ascii=False); sys.exit(0 if ('تسجيل الدخول' in s and 'اسم المستخدم' in s and 'كلمة المرور' in s) else 1)" 2>/dev/null; then
+            {
+              echo "# VERDICT: PASS"
+              echo ""
+              echo "The login screen rendered on the emulator: the layout tree contains"
+              echo "تسجيل الدخول + اسم المستخدم + كلمة المرور."
+              echo "See login-annotated.png / login.png for the visual proof."
+            } | tee trial-evidence/VERDICT.md
+          else
+            {
+              echo "# VERDICT: FAIL"
+              echo ""
+              echo "The login screen did NOT render: the layout tree is missing one or"
+              echo "more of تسجيل الدخول / اسم المستخدم / كلمة المرور."
+              echo "See login-annotated.png / login.png for what the screen showed."
+            } | tee trial-evidence/VERDICT.md
+            exit 1
+          fi
+
+      - name: Upload trial evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-cli-trial-evidence
+          path: trial-evidence/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Stop emulator
+        if: always()
+        run: android --sdk="$ANDROID_CLI_SDK" emulator stop medium_phone || true
