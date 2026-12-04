@@ -9,8 +9,9 @@
 #
 # What it does:
 #   1. Installs Android CLI (official Linux installer, docs below).
-#   2. Boots a medium_phone emulator headless with KVM (ubuntu-latest).
-#   3. Builds a DEBUG APK only — flutter build apk --debug, no signing.
+#   2. Builds a DEBUG APK only — flutter build apk --debug, no signing.
+#      (Before the emulator: v2 fix, see below.)
+#   3. Boots a medium_phone emulator headless with KVM (ubuntu-latest).
 #   4. Deploys + launches it with `android run --apks=<debug apk>`.
 #   5. Polls `android layout` until the login screen strings appear
 #      (تسجيل الدخول + اسم المستخدم) or 180 s elapse.
@@ -36,6 +37,13 @@
 # screen/layout inspection. `android run` has a --debug flag, but the docs say
 # it WAITS for a debugger to attach, so it is deliberately NOT used here.
 #
+# Fix v2 (2026-12-04): run #1 failed with Java heap space in
+# :app:checkDebugDuplicateClasses (JetifyTransform) while the emulator was
+# running — the build and the emulator were competing for the runner's RAM,
+# and the screen showed 'System UI isn't responding'. So the debug build now
+# runs BEFORE the emulator is created, and Gradle gets 4 GB of heap
+# (GRADLE_OPTS, job level). Nothing else changed.
+#
 # Known trial risks (see the run log if it goes red):
 #   - Android CLI is in preview (0.7); commands/flags may change.
 #   - `android emulator create` picks the system image for the profile
@@ -60,6 +68,8 @@ jobs:
   emulator-smoke-test:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      GRADLE_OPTS: -Xmx4g
     steps:
       - uses: actions/checkout@v4
 
@@ -115,6 +125,15 @@ jobs:
           android --version
           android info
 
+      - name: Build debug APK (no signing — trial only)
+        # Runs BEFORE the emulator is created on purpose (v2 fix): in run #1
+        # the Gradle build OOM'd while the emulator was eating the RAM.
+        timeout-minutes: 15
+        run: |
+          flutter pub get
+          flutter build apk --debug
+          ls -lh build/app/outputs/flutter-apk/app-debug.apk
+
       - name: Create emulator (medium_phone)
         # First run may download the profile's system image — allow 30 min.
         timeout-minutes: 30
@@ -127,13 +146,6 @@ jobs:
         # device is ready for adb/CLI commands.
         timeout-minutes: 20
         run: android --sdk="$ANDROID_CLI_SDK" emulator start --cold --headless medium_phone
-
-      - name: Build debug APK (no signing — trial only)
-        timeout-minutes: 15
-        run: |
-          flutter pub get
-          flutter build apk --debug
-          ls -lh build/app/outputs/flutter-apk/app-debug.apk
 
       - name: Deploy and launch on emulator
         # `android run --apks=...` deploys the APK and launches the app's
